@@ -1,0 +1,9 @@
+# Ludo Chatbot — .gitignore
+node_modules/
+auth_info_baileys/
+credentials/
+.env
+logs/
+*.log
+*service-account*.json*
+*.key
