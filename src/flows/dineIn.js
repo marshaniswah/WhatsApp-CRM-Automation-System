@@ -1,20 +1,12 @@
 /**
  * dineIn.js
  * Flow 2: Dine-In Reservasi
- * 
- * Steps:
- * START           → Minta form isi
- * WAITING_FORM    → User isi form 1 pesan → Parse → Recap
- * WAITING_CONFIRM → User konfirmasi (1=benar / 2=revisi)
- * CHECKING        → Cek availability di Sheets
- * NOT_AVAILABLE   → Tawarkan alternatif
- * WAITING_ALT     → User isi alternatif tanggal+jam
- * DONE            → Booking terkonfirmasi
  */
 
 require('dotenv').config();
+const path = require('path');
 const MESSAGES = require('../config/messages');
-const { getSession, setSession, startFlow, updateStep, clearSession } = require('../services/session');
+const { getSession, startFlow, updateStep, clearSession } = require('../services/session');
 const {
   checkDineInAvailability,
   saveDineInBooking,
@@ -22,29 +14,30 @@ const {
   updateLeadStatus,
 } = require('../services/sheets');
 
+const DENAH_LUDO_PATH = path.resolve(__dirname, '../../alur/Denah Ludo.jpeg');
+const MAX_CAPACITY = parseInt(process.env.MAX_CAPACITY_PER_SLOT, 10) || 40;
+const ADMIN_NUMBER = process.env.ADMIN_NUMBER || process.env.BOT_NUMBER;
+
 /**
- * Parse input form dine-in dari satu pesan
- * Format: "12/05, 19.00, 4 orang, Riky, Indoor"
+ * Parse input form dine-in dari satu pesan.
+ * Format baru: "Tanggal, Jam, Jumlah orang, Nama Reservasi, Nomor Kursi, Request"
  */
 function parseDineInForm(text) {
   const labeled = parseLabeledDineInForm(text);
   if (labeled) return labeled;
 
-  // Split berdasarkan koma
-  const parts = text.split(',').map(p => p.trim());
-  if (parts.length < 4) return null;
+  const parts = text.split(',').map(p => p.trim()).filter(Boolean);
+  if (parts.length < 5) return null;
 
-  const tanggal = parts[0];                          // "12/05"
-  const jam = parts[1];                              // "19.00"
-  const kapasitasRaw = parts[2].replace(/\D/g, ''); // Ambil angka dari "4 orang"
-  const nama = parts[3];                             // "Riky"
+  const tanggal = parts[0];
+  const jam = parts[1];
+  const kapasitas = parseInt(parts[2].replace(/\D/g, ''), 10);
+  const nama = parts[3];
+  const nomorKursi = parts[4];
+  const request = parts.slice(5).join(', ') || '-';
 
-  const area = parts.slice(4).join(', ') || '-';
-
-  const kapasitas = parseInt(kapasitasRaw);
-  if (!tanggal || !jam || isNaN(kapasitas) || !nama) return null;
-
-  return { tanggal, jam, kapasitas, nama, area };
+  if (!tanggal || !jam || isNaN(kapasitas) || !nama || !nomorKursi) return null;
+  return normalizeDineInData({ tanggal, jam, kapasitas, nama, nomorKursi, request });
 }
 
 function parseLabeledDineInForm(text) {
@@ -57,29 +50,44 @@ function parseLabeledDineInForm(text) {
   for (const line of lines) {
     const match = line.match(/^([^:：]+)[:：]\s*(.+)$/);
     if (!match) continue;
+
     const key = match[1].toLowerCase().replace(/\s+/g, ' ');
     const value = match[2].trim();
 
     if (key.includes('tanggal')) fields.tanggal = value;
     else if (key.includes('jam')) fields.jam = value;
     else if (key.includes('pax') || key.includes('jumlah') || key.includes('kapasitas') || key.includes('orang')) {
-      fields.kapasitas = parseInt(value.replace(/\D/g, ''));
+      fields.kapasitas = parseInt(value.replace(/\D/g, ''), 10);
     } else if (key.includes('nama')) fields.nama = value;
-    else if (key.includes('area') || key.includes('request')) fields.area = value;
+    else if (key.includes('kursi') || key.includes('seat') || key.includes('meja')) fields.nomorKursi = value;
+    else if (key.includes('request') || key.includes('catatan')) fields.request = value;
   }
 
-  if (!fields.tanggal || !fields.jam || !fields.kapasitas || !fields.nama) return null;
-  return {
+  if (!fields.tanggal || !fields.jam || !fields.kapasitas || !fields.nama || !fields.nomorKursi) return null;
+  return normalizeDineInData({
     tanggal: fields.tanggal,
     jam: fields.jam,
     kapasitas: fields.kapasitas,
     nama: fields.nama,
-    area: fields.area || '-',
+    nomorKursi: fields.nomorKursi,
+    request: fields.request || '-',
+  });
+}
+
+function normalizeDineInData(data) {
+  const nomorKursi = data.nomorKursi || '-';
+  const request = data.request || '-';
+  return {
+    ...data,
+    nomorKursi,
+    request,
+    // Kolom sheet lama bernama Area. Simpan detail kursi/request di sana agar reminder tetap kompatibel.
+    area: `Kursi: ${nomorKursi} | Request: ${request}`,
   };
 }
 
 /**
- * Parse alternatif tanggal + jam
+ * Parse alternatif tanggal + jam.
  * Format: "13/05, 18.00" atau "13/05 18.00"
  */
 function parseAlternative(text) {
@@ -89,22 +97,18 @@ function parseAlternative(text) {
   return { tanggal: parts[0], jam: parts[1] };
 }
 
-/**
- * Main handler untuk flow Dine-In
- */
 async function handleDineIn(sock, jid, phone, text, session) {
   const step = session?.step || 'START';
 
-  // ── START: Minta form ──────────────────────────────
   if (step === 'START') {
     startFlow(phone, 'DINE_IN');
     updateStep(phone, 'WAITING_FORM');
     await saveOrUpdateLead({ phone, flow: 'DINE_IN', status: 'DINE_IN_LEAD' });
+    await sendDenahLudo(sock, jid);
     await sock.sendMessage(jid, { text: MESSAGES.DINEIN_FORM_REQUEST });
     return;
   }
 
-  // ── WAITING_FORM: Terima & parse form ─────────────
   if (step === 'WAITING_FORM') {
     const data = parseDineInForm(text);
     if (!data) {
@@ -112,66 +116,96 @@ async function handleDineIn(sock, jid, phone, text, session) {
       return;
     }
 
-    // Simpan data ke session
     updateStep(phone, 'WAITING_CONFIRM', data);
     await saveOrUpdateLead({ phone, nama: data.nama, flow: 'DINE_IN', status: 'HOT_LEAD' });
-
-    // Kirim recap
     await sock.sendMessage(jid, { text: MESSAGES.DINEIN_RECAP(data) });
     return;
   }
 
-  // ── WAITING_CONFIRM: Konfirmasi atau revisi ────────
   if (step === 'WAITING_CONFIRM') {
-    if (text === '1' || text.includes('benar') || text.includes('ok') || text.includes('ya')) {
-      // Cek availability
+    const lower = text.toLowerCase();
+
+    if (text === '1' || lower.includes('benar') || lower.includes('ok') || lower.includes('ya')) {
       updateStep(phone, 'CHECKING');
       await sock.sendMessage(jid, { text: MESSAGES.DINEIN_CHECKING });
 
       const currentSession = getSession(phone);
       const data = currentSession.data;
+
+      if (data.kapasitas > MAX_CAPACITY) {
+        updateStep(phone, 'WAITING_OVER_CAPACITY');
+        await sock.sendMessage(jid, { text: MESSAGES.DINEIN_OVER_CAPACITY(data) });
+        return;
+      }
+
       const isAvailable = await checkDineInAvailability(data.tanggal, data.jam, data.kapasitas);
 
       if (isAvailable) {
-        // TERSEDIA — simpan booking
         await saveDineInBooking({ ...data, phone });
         await updateLeadStatus(phone, 'CONFIRMED_BOOKING');
         await sock.sendMessage(jid, { text: MESSAGES.DINEIN_AVAILABLE(data) });
         clearSession(phone);
       } else {
-        // TIDAK TERSEDIA — tawarkan alternatif
         updateStep(phone, 'NOT_AVAILABLE');
         await sock.sendMessage(jid, { text: MESSAGES.DINEIN_NOT_AVAILABLE(data) });
       }
       return;
     }
 
-    if (text === '2' || text.includes('revisi') || text.includes('ubah')) {
-      // Revisi — minta isi ulang form
+    if (text === '2' || lower.includes('revisi') || lower.includes('ubah')) {
       updateStep(phone, 'WAITING_FORM');
       await sock.sendMessage(jid, { text: MESSAGES.DINEIN_REVISION });
       return;
     }
 
-    // Input tidak dikenali
     const currentSession = getSession(phone);
-    await sock.sendMessage(jid, { text: MESSAGES.DINEIN_RECAP(currentSession.data) });
+    await sock.sendMessage(jid, { text: MESSAGES.DINEIN_CONFIRM_INVALID(currentSession.data) });
     return;
   }
 
-  // ── NOT_AVAILABLE: User pilih alternatif ──────────
+  if (step === 'WAITING_OVER_CAPACITY') {
+    const lower = text.toLowerCase();
+
+    if (text === '1' || lower.includes('admin') || lower.includes('bantuan')) {
+      const currentSession = getSession(phone);
+      await saveOrUpdateLead({
+        phone,
+        nama: currentSession?.data?.nama,
+        flow: 'DINE_IN',
+        status: 'NEED_HUMAN',
+        notes: `Over capacity dine-in: ${currentSession?.data?.kapasitas || '-'} pax`,
+      });
+      await notifyAdmin(sock, phone, currentSession?.data);
+      clearSession(phone);
+      await sock.sendMessage(jid, { text: MESSAGES.HUMAN_HANDOVER });
+      return;
+    }
+
+    if (text === '2' || lower.includes('revisi') || lower.includes('ubah')) {
+      updateStep(phone, 'WAITING_FORM');
+      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_REVISION });
+      return;
+    }
+
+    await sock.sendMessage(jid, { text: MESSAGES.DINEIN_OVER_CAPACITY(getSession(phone).data) });
+    return;
+  }
+
   if (step === 'NOT_AVAILABLE') {
-    if (text === '1' || text.includes('hari yang sama') || text.includes('jam lain')) {
+    const lower = text.toLowerCase();
+
+    if (text === '1' || lower.includes('hari yang sama') || lower.includes('jam lain')) {
       updateStep(phone, 'WAITING_ALT');
-      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_ALTERNATIVE_ASK });
+      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_ALTERNATIVE_SAME_DAY_ASK(getSession(phone).data) });
       return;
     }
-    if (text === '2' || text.includes('hari lain')) {
+
+    if (text === '2' || lower.includes('hari lain')) {
       updateStep(phone, 'WAITING_ALT');
-      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_ALTERNATIVE_ASK });
+      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_ALTERNATIVE_OTHER_DAY_ASK });
       return;
     }
-    // Coba parse langsung sebagai tanggal+jam baru
+
     const alt = parseAlternative(text);
     if (alt) {
       const currentSession = getSession(phone);
@@ -180,17 +214,18 @@ async function handleDineIn(sock, jid, phone, text, session) {
       await sock.sendMessage(jid, { text: MESSAGES.DINEIN_RECAP(updatedSession.data) });
       return;
     }
-    await sock.sendMessage(jid, { text: MESSAGES.DINEIN_ALTERNATIVE_ASK });
+
+    await sock.sendMessage(jid, { text: MESSAGES.DINEIN_NOT_AVAILABLE_HELP(getSession(phone).data) });
     return;
   }
 
-  // ── WAITING_ALT: User isi alternatif ──────────────
   if (step === 'WAITING_ALT') {
     const alt = parseAlternative(text);
     if (!alt) {
       await sock.sendMessage(jid, { text: MESSAGES.DINEIN_ALTERNATIVE_ASK });
       return;
     }
+
     const currentSession = getSession(phone);
     updateStep(phone, 'WAITING_CONFIRM', { ...currentSession.data, ...alt });
     const updatedSession = getSession(phone);
@@ -198,11 +233,33 @@ async function handleDineIn(sock, jid, phone, text, session) {
     return;
   }
 
-  // ── DONE ──────────────────────────────────────────
-  if (step === 'DONE') {
-    clearSession(phone);
-    await sock.sendMessage(jid, { text: MESSAGES.GREETING });
-    return;
+  clearSession(phone);
+  await sock.sendMessage(jid, { text: MESSAGES.GREETING });
+}
+
+async function sendDenahLudo(sock, jid) {
+  try {
+    await sock.sendMessage(jid, {
+      image: { url: DENAH_LUDO_PATH },
+      caption: MESSAGES.DINEIN_SEAT_MAP_CAPTION,
+    });
+  } catch (err) {
+    console.error('[DineIn] Gagal kirim denah:', err.message);
+  }
+}
+
+async function notifyAdmin(sock, phone, data = {}) {
+  if (!ADMIN_NUMBER) return;
+
+  try {
+    await sock.sendMessage(`${ADMIN_NUMBER}@s.whatsapp.net`, {
+      text: MESSAGES.ADMIN_NOTIFICATION(
+        phone,
+        `Dine-in butuh bantuan admin.\nTanggal: ${data.tanggal || '-'}\nJam: ${data.jam || '-'}\nJumlah: ${data.kapasitas || '-'} orang\nNama: ${data.nama || '-'}\nKursi: ${data.nomorKursi || '-'}\nRequest: ${data.request || '-'}`
+      ),
+    });
+  } catch (err) {
+    console.error('[DineIn] Gagal kirim notif admin:', err.message);
   }
 }
 

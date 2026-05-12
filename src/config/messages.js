@@ -9,6 +9,13 @@ const EVENT_QUOTATION = process.env.EVENT_QUOTATION_LINK || 'https://drive.googl
 
 const CTA_MENU = 'Balas *menu* untuk kembali ke menu utama ya kak 😊';
 
+const MAIN_MENU_TEXT = `Kakak bisa pilih salah satu:
+1. Dine In Reservasi
+2. Event / Function / Gathering / Collabs
+3. Nobar
+4. Pilihan Menu
+5. Bantuan / Pertanyaan Lainnya`;
+
 const MESSAGES = {
   CTA_MENU,
 
@@ -19,44 +26,44 @@ const MESSAGES = {
 
 Ada yang bisa kami bantu?
 
-1. Dine In Reservasi
-2. Event / Function / Gathering / Collabs
-3. Nobar (Nonton Bareng)
-4. Pilihan Menu
-5. Bantuan / Pertanyaan Lainnya
+${MAIN_MENU_TEXT}
 
 Silakan balas dengan *angka pilihan* ya kak 😊`,
 
-  INVALID_CHOICE: `Maaf kak, kami belum menangkap maksud pesannya 🙏
+  INVALID_CHOICE: `Halo kak 👋
 
-Kakak bisa pilih salah satu:
-1. Dine In Reservasi
-2. Event / Function / Gathering / Collabs
-3. Nobar
-4. Pilihan Menu
-5. Bantuan / Pertanyaan Lainnya`,
+Aku bantu arahkan ya. ${MAIN_MENU_TEXT}
+
+Kalau kakak mau reservasi, bisa langsung balas *1* ya 😊`,
 
   // =============================================
   // DINE IN FLOW
   // =============================================
+  DINEIN_SEAT_MAP_CAPTION: `Ini denah area Ludo ya kak.
+
+Silakan pilih nomor kursi/meja yang kakak inginkan. Kalau belum ada preferensi, tulis *bebas* saja 😊`,
+
   DINEIN_FORM_REQUEST: `Siap kak! Untuk *Dine In Reservasi*, boleh dibantu isi informasinya ya:
 
 *Format:*
-Tanggal, Jam, Jumlah orang, Nama Reservasi, Request Area
+Tanggal, Jam, Jumlah orang, Nama Reservasi, Nomor Kursi, Request
 
 *Contoh:*
-12/05, 19.00, 4 orang, Riky, Dekat TV
+12/05, 19.00, 4 orang, Riky, A1, dekat TV
 
-Boleh tulis dalam satu pesan ya kak 😊
+Kalau belum ada request khusus, bagian terakhir bisa isi *tidak ada*.
 
 ${CTA_MENU}`,
 
-  DINEIN_FORM_INVALID: `Hmm, format pesannya kurang lengkap kak 😅
+  DINEIN_FORM_INVALID: `Boleh dibantu lengkapi format reservasinya ya kak 😊
 
-Mohon isi sesuai format ini ya:
-*Tanggal, Jam, Jumlah orang, Nama Reservasi, Request Area*
+*Format:*
+Tanggal, Jam, Jumlah orang, Nama Reservasi, Nomor Kursi, Request
 
-Contoh: *12/05, 19.00, 4 orang, Riky, Dekat TV*`,
+*Contoh:*
+12/05, 19.00, 4 orang, Riky, A1, dekat TV
+
+Kalau belum tahu nomor kursi, kakak bisa tulis *bebas*.`,
 
   DINEIN_RECAP: (data) => `Siap kak, kami recap dulu ya 😊
 
@@ -64,12 +71,26 @@ Contoh: *12/05, 19.00, 4 orang, Riky, Dekat TV*`,
 🕖 Jam: *${data.jam}*
 👥 Jumlah: *${data.kapasitas} orang*
 👤 Nama Reservasi: *${data.nama}*
-📍 Request Area: *${data.area || '-'}*
+🪑 Nomor Kursi: *${data.nomorKursi || '-'}*
+📝 Request: *${data.request || '-'}*
 
 Apakah datanya sudah benar?
 
 1. Ya, sudah benar
 2. Mau revisi`,
+
+  DINEIN_CONFIRM_INVALID: (data) => `Untuk konfirmasi reservasi ini, kakak bisa balas:
+
+1. Ya, sudah benar
+2. Mau revisi
+
+Data saat ini:
+📅 ${data.tanggal}
+🕖 ${data.jam}
+👥 ${data.kapasitas} orang
+👤 ${data.nama}
+🪑 ${data.nomorKursi || '-'}
+📝 ${data.request || '-'}`,
 
   DINEIN_CHECKING: `Oke kak, reservasi kakak sedang kami cek ketersediaannya ya 🔍
 
@@ -81,7 +102,10 @@ Mohon tunggu sebentar 😊`,
 🕖 ${data.jam}
 👥 ${data.kapasitas} orang
 👤 Atas nama: ${data.nama}
-📍 Area: ${data.area || '-'}
+🪑 Nomor kursi: ${data.nomorKursi || '-'}
+📝 Request: ${data.request || '-'}
+
+Catatan: pilihan kursi kami bantu prioritaskan sesuai ketersediaan saat kedatangan ya kak.
 
 Sambil menunggu hari reservasi, kakak bisa cek beberapa menu favorit kami:
 
@@ -97,19 +121,50 @@ Sampai jumpa di Ludo Sports Kitchen & Coffee kak 👋😊
 
 Ketik *menu* untuk kembali ke menu utama.`,
 
+  DINEIN_OVER_CAPACITY: (data) => `Untuk reservasi *${data.kapasitas} orang*, kami sarankan dibantu lewat tim event/admin ya kak supaya seating dan kebutuhan acaranya bisa disiapkan lebih rapi.
+
+Kakak bisa balas:
+1. Lanjut dibantu admin
+2. Revisi jumlah orang untuk dine-in biasa
+
+Kalau mau lanjut admin, balas *bantuan* ya kak 😊`,
+
   DINEIN_NOT_AVAILABLE: (data) => `Mohon maaf kak 🙏
 
-Untuk tanggal dan jam tersebut saat ini sudah penuh.
+Untuk *${data.tanggal} jam ${data.jam}* kapasitasnya belum tersedia untuk ${data.kapasitas} orang.
 
-Kami bisa bantu alternatif ya:
-1. Jam lain di hari yang sama (${data.tanggal})
-2. Hari lain
+Supaya tetap bisa kami bantu, kakak bisa pilih:
+1. Coba jam lain di tanggal yang sama
+2. Coba tanggal lain
 
-Mau coba yang mana kak? 😊`,
+Kakak juga bisa langsung tulis alternatifnya, contoh:
+*${data.tanggal}, 18.00* atau *13/05, 19.00*`,
 
-  DINEIN_ALTERNATIVE_ASK: `Boleh sebutkan tanggal dan jam alternatif yang kakak inginkan ya kak 😊
+  DINEIN_NOT_AVAILABLE_HELP: (data) => `Aku bantu cek alternatifnya ya kak 😊
 
-Contoh: *13/05, 18.00*`,
+Silakan pilih:
+1. Coba jam lain di tanggal yang sama (${data.tanggal})
+2. Coba tanggal lain
+
+Atau langsung tulis tanggal dan jam baru, contoh:
+*${data.tanggal}, 18.00*`,
+
+  DINEIN_ALTERNATIVE_SAME_DAY_ASK: (data) => `Baik kak, kita coba jam lain di tanggal *${data.tanggal}* ya.
+
+Boleh tulis jam alternatifnya dengan format:
+*${data.tanggal}, 18.00*
+
+Kalau mau tanggal lain, boleh langsung tulis juga seperti *13/05, 19.00*.`,
+
+  DINEIN_ALTERNATIVE_OTHER_DAY_ASK: `Baik kak, boleh tulis tanggal dan jam alternatifnya ya.
+
+Contoh:
+*13/05, 19.00*`,
+
+  DINEIN_ALTERNATIVE_ASK: `Boleh tulis tanggal dan jam alternatif yang kakak inginkan ya 😊
+
+Contoh:
+*13/05, 19.00*`,
 
   DINEIN_REMINDER: (data) => `Halo kak 👋
 
@@ -118,15 +173,16 @@ Kami ingatkan reservasi kakak hari ini ya:
 📅 ${data.tanggal}
 🕖 ${data.jam}
 👥 ${data.kapasitas} orang
-📍 Area: ${data.area}
+📍 ${data.area}
 
 Sampai jumpa di Ludo! 🙌⚽`,
 
   DINEIN_REVISION: `Oke kak, boleh tulis ulang data reservasinya ya:
 
-*Tanggal, Jam, Jumlah orang, Nama Reservasi, Request Area*
+*Tanggal, Jam, Jumlah orang, Nama Reservasi, Nomor Kursi, Request*
 
-Contoh: *12/05, 19.00, 4 orang, Riky, Dekat TV*`,
+Contoh:
+*12/05, 19.00, 4 orang, Riky, A1, dekat TV*`,
 
   // =============================================
   // EVENT / GATHERING FLOW

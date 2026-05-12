@@ -108,6 +108,12 @@ async function handleMessage(sock, msg) {
       return;
     }
 
+    if (['bantuan', 'admin', 'cs', 'customer service'].includes(textLower)) {
+      clearSession(phone);
+      await routeToFlow(sock, jid, phone, text, 'BANTUAN', null);
+      return;
+    }
+
     // ─────────────────────────────────────────────
     // Cek session aktif
     // ─────────────────────────────────────────────
