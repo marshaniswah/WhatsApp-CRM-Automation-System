@@ -25,8 +25,8 @@ const RECOMMENDATION_TIMES = (process.env.RESERVATION_TIME_SLOTS || '11.00,12.00
 // Tab names
 const TAB = {
   LEADS: process.env.SHEET_LEADS || 'Leads_Data',
-  DINEIN: process.env.SHEET_DINEIN || 'Bookings_DineIn',
-  EVENT: process.env.SHEET_EVENT || 'Bookings_Event',
+  DINEIN: process.env.SHEET_DINEIN || 'DineInReservations',
+  EVENT: process.env.SHEET_EVENT || 'Events',
 };
 
 // =============================================
@@ -249,20 +249,22 @@ async function getAvailableTimesForSeat(tanggal, nomorKursi, pax, limit = 5) {
 }
 
 /**
- * Simpan booking dine-in
- * Kolom: Tanggal Reservasi | Jam | Jumlah Pax | Nama | No HP | Kursi | Request | Status | Reminder Sent
+ * Simpan request dine-in.
+ * Kolom: reservation_id | created_at | customer_jid | tanggal | jam | jumlah_orang |
+ * nama | request | status | admin_notes
  */
 async function saveDineInBooking(data) {
   const row = [
-    data.tanggal,      // A: Tanggal Reservasi
-    data.jam,          // B: Jam
-    data.kapasitas,    // C: Jumlah Pax
-    data.nama,         // D: Nama
-    data.phone,        // E: No HP
-    data.nomorKursi,   // F: Kursi
-    data.request || '', // G: Request
-    'CONFIRMED',       // H: Status
-    'NO',              // I: Reminder Sent
+    data.reservationId || createReservationId(),
+    nowString(),
+    data.customerJid || data.phone || '',
+    data.tanggal,
+    data.jam,
+    data.jumlahOrang || data.kapasitas,
+    data.nama,
+    data.request || '',
+    data.status || 'pending_admin_confirmation',
+    data.adminNotes || '',
   ];
   await appendRow(TAB.DINEIN, row);
 }
@@ -354,41 +356,97 @@ async function markReminderSent(rowIndex) {
 // =============================================
 
 /**
- * Simpan booking event
- * Kolom: Jenis Acara | Tanggal | Jam | Estimasi Tamu | Kebutuhan | Budget | Nama PIC | No HP PIC | Request | Status
+ * Simpan request event.
+ * Kolom: event_id | created_at | customer_jid | tanggal_acara | jam_mulai | durasi_acara |
+ * jumlah_orang | nama_pic | nomor_whatsapp | kategori_acara | area_tempat |
+ * nobar_match | request_khusus | status | admin_notes
  */
 async function saveEventBooking(data) {
   const row = [
-    data.jenisAcara,   // A
-    data.tanggal,      // B
-    data.jam,          // C
-    data.estimasiTamu, // D
-    data.kebutuhan,    // E
-    data.budget,       // F
-    data.namaPic,      // G
-    data.nohpPic,      // H
-    data.request || '', // I
-    'HOT_LEAD',        // J: Status
+    data.eventId || createEventId(),
+    nowString(),
+    data.customerJid || data.phone || '',
+    data.tanggalAcara,
+    data.jamMulai,
+    data.durasiAcara,
+    data.jumlahOrang,
+    data.namaPic,
+    data.nomorWhatsapp,
+    data.kategoriAcara || data.jenisAcara,
+    data.areaTempat || data.areaDiinginkan,
+    data.nobarMatch || '',
+    data.requestKhusus || '',
+    data.status || 'pending_admin_confirmation',
+    data.adminNotes || '',
   ];
   await appendRow(TAB.EVENT, row);
 }
 
 /**
- * Cek ketersediaan event berdasarkan tanggal
- * Logic sederhana: jika ada event lain dengan status bukan CANCELLED di tanggal yang sama
- * (asumsi 1 event per hari — bisa dikustomisasi)
+ * Cek ketersediaan event berdasarkan tanggal dan area.
+ * Jika sheet masih memakai struktur lama, fallback ke pengecekan tanggal lama.
  */
-async function checkEventAvailability(tanggal) {
+async function checkEventAvailability(tanggal, jamMulai = '', areaDiinginkan = '') {
   const rows = await getRows(TAB.EVENT);
-  for (let i = 1; i < rows.length; i++) {
+  const schema = getEventSheetSchema(rows);
+
+  for (let i = schema.hasHeader ? 1 : 0; i < rows.length; i++) {
     const row = rows[i];
+
+    if (schema.usesNewSchema) {
+      const rowTanggal = row[3] || '';
+      const rowArea = row[10] || '';
+      const rowStatus = String(row[13] || row[12] || '').toLowerCase();
+
+      if (
+        rowTanggal === tanggal &&
+        isActiveEventStatus(rowStatus) &&
+        isSameAreaOrUnknown(rowArea, areaDiinginkan)
+      ) {
+        return false;
+      }
+      continue;
+    }
+
     const rowTanggal = row[1] || '';
-    const rowStatus = row[9] || '';
-    if (rowTanggal === tanggal && rowStatus !== 'CANCELLED') {
-      return false; // Sudah ada event di tanggal tersebut
+    const rowStatus = String(row[9] || '').toLowerCase();
+    if (rowTanggal === tanggal && isActiveEventStatus(rowStatus)) {
+      return false;
     }
   }
   return true;
+}
+
+function getEventSheetSchema(rows) {
+  const header = (rows[0] || []).map(cell => String(cell || '').toLowerCase());
+  const hasNewHeader = header.includes('event_id') || header.includes('tanggal_acara');
+  const hasOldHeader = header.includes('jenis acara') || header.includes('tanggal');
+  return {
+    hasHeader: hasNewHeader || hasOldHeader,
+    usesNewSchema: hasNewHeader || ((rows[0] || []).length >= 14 && !hasOldHeader),
+  };
+}
+
+function isActiveEventStatus(status) {
+  return !['cancelled', 'canceled', 'unavailable'].includes(status);
+}
+
+function isSameAreaOrUnknown(existingArea, requestedArea) {
+  const existing = normalizeArea(existingArea);
+  const requested = normalizeArea(requestedArea);
+  return !existing || !requested || existing === requested;
+}
+
+function normalizeArea(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function createEventId() {
+  return `EVT-${Date.now()}-${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
+}
+
+function createReservationId() {
+  return `DIN-${Date.now()}-${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
 }
 
 module.exports = {

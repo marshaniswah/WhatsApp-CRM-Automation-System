@@ -1,107 +1,205 @@
 /**
  * index.js
- * Entry point — inisialisasi Baileys WA connection
+ * Entry point - inisialisasi Baileys WA connection.
  */
 
 require('dotenv').config();
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+
+if (process.env.SUPPRESS_BAILEYS_SESSION_LOGS !== 'false') {
+  installBaileysSessionLogFilter();
+}
+
+function installBaileysSessionLogFilter() {
+  const originalConsole = {
+    log: console.log.bind(console),
+    warn: console.warn.bind(console),
+    error: console.error.bind(console),
+  };
+
+  console.log = (...args) => {
+    if (isBaileysSessionNoise(args)) return;
+    originalConsole.log(...args);
+  };
+
+  console.warn = (...args) => {
+    if (isBaileysSessionNoise(args)) return;
+    originalConsole.warn(...args);
+  };
+
+  console.error = (...args) => {
+    if (isBaileysSessionNoise(args)) return;
+    originalConsole.error(...args);
+  };
+}
+
+function isBaileysSessionNoise(args) {
+  const text = args
+    .map(arg => {
+      if (typeof arg === 'string') return arg;
+      if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
+      return '';
+    })
+    .join(' ');
+
+  return (
+    text.includes('Closing session:') ||
+    text.includes('Closing open session in favor of incoming prekey bundle') ||
+    text.includes('Session error:Error: Bad MAC') ||
+    text.includes('Session error: Error: Bad MAC') ||
+    text.includes('Error: Bad MAC') ||
+    text.includes('Failed to decrypt message with any known session')
+  );
+}
+
+const path = require('path');
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  makeCacheableSignalKeyStore,
+} = require('@whiskeysockets/baileys');
 const qrcode = require('qrcode-terminal');
 const pino = require('pino');
 const { handleMessage } = require('./src/handlers/messageHandler');
 const { setBot, startReminderCron } = require('./src/services/reminder');
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
+const AUTH_DIR = path.resolve(process.env.BAILEYS_AUTH_DIR || './auth_info_baileys');
+const RECONNECT_DELAY_MS = parseInt(process.env.BAILEYS_RECONNECT_DELAY_MS, 10) || 5000;
+
+let activeSock = null;
+let isStarting = false;
+let reconnectTimer = null;
+let reminderStarted = false;
 
 async function startBot() {
-  const { state, saveCreds } = await useMultiFileAuthState('./auth_info_baileys');
-  const { version } = await fetchLatestBaileysVersion();
+  if (isStarting) return activeSock;
+  isStarting = true;
 
-  console.log(`\n🤖 Ludo Chatbot starting... (WA version: ${version.join('.')})\n`);
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
 
-  const sock = makeWASocket({
-    version,
-    auth: state,
-    logger,
-    printQRInTerminal: false, // kita handle manual
-    browser: ['Ludo Chatbot', 'Chrome', '1.0.0'],
-    markOnlineOnConnect: true,
-  });
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    const { version } = await fetchLatestBaileysVersion();
 
-  // ── QR Code ────────────────────────────────────────
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
+    console.log(`\nLudo Chatbot starting... (WA version: ${version.join('.')})`);
+    console.log(`Auth dir: ${AUTH_DIR}\n`);
 
-    if (qr) {
-      console.log('\n📱 Scan QR code berikut dengan WhatsApp di HP:\n');
-      qrcode.generate(qr, { small: true });
-      console.log('\n⏳ Menunggu scan...\n');
-    }
+    const sock = makeWASocket({
+      version,
+      auth: {
+        creds: state.creds,
+        keys: makeCacheableSignalKeyStore(state.keys, logger),
+      },
+      logger,
+      printQRInTerminal: false,
+      browser: ['Ludo Chatbot', 'Chrome', '1.0.0'],
+      markOnlineOnConnect: true,
+      syncFullHistory: false,
+    });
 
-    if (connection === 'close') {
-      const reason = lastDisconnect?.error?.output?.statusCode;
-      const shouldReconnect = reason !== DisconnectReason.loggedOut;
+    activeSock = sock;
+    isStarting = false;
 
-      console.log(`\n🔴 Koneksi terputus. Alasan: ${reason}`);
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update;
 
-      if (shouldReconnect) {
-        console.log('🔄 Mencoba reconnect dalam 5 detik...\n');
-        setTimeout(startBot, 5000);
-      } else {
-        console.log('❌ Bot telah logout. Hapus folder auth_info_baileys/ dan restart.\n');
-        process.exit(1);
+      if (qr) {
+        console.log('\nScan QR code berikut dengan WhatsApp di HP:\n');
+        qrcode.generate(qr, { small: true });
+        console.log('\nMenunggu scan...\n');
       }
-    }
 
-    if (connection === 'open') {
-      console.log('\n✅ Ludo Chatbot berhasil terhubung ke WhatsApp!\n');
-      console.log(`📞 Nomor bot: ${process.env.BOT_NUMBER}`);
-      console.log(`🔔 Admin: ${process.env.ADMIN_NUMBER}`);
-      console.log(`📊 Google Sheet ID: ${process.env.GOOGLE_SHEET_ID}`);
-      console.log('\n-------------------------------------------\n');
+      if (connection === 'close') {
+        const reason = lastDisconnect?.error?.output?.statusCode;
+        const shouldReconnect = reason !== DisconnectReason.loggedOut;
 
-      // Set bot instance ke reminder service
-      setBot(sock);
+        console.log(`\nKoneksi terputus. Alasan: ${reason || 'unknown'}`);
 
-      // Start cron job reminder
-      startReminderCron();
-    }
-  });
+        if (shouldReconnect) {
+          scheduleReconnect();
+        } else {
+          console.log(`Bot telah logout. Stop PM2, hapus folder auth (${AUTH_DIR}), lalu restart dan scan QR ulang.\n`);
+          process.exit(1);
+        }
+      }
 
-  // ── Save credentials saat update ──────────────────
-  sock.ev.on('creds.update', saveCreds);
+      if (connection === 'open') {
+        console.log('\nLudo Chatbot berhasil terhubung ke WhatsApp!\n');
+        console.log(`Nomor bot: ${process.env.BOT_NUMBER}`);
+        console.log(`Admin: ${process.env.ADMIN_NUMBER}`);
+        console.log(`Google Sheet ID: ${process.env.GOOGLE_SHEET_ID}`);
+        console.log('\n-------------------------------------------\n');
 
-  // ── Terima pesan masuk ────────────────────────────
-  sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    // Hanya proses pesan baru (bukan history)
-    if (type !== 'notify') return;
+        setBot(sock);
 
-    for (const msg of messages) {
-      // Skip status WA
-      if (msg.key.remoteJid === 'status@broadcast') continue;
+        if (!reminderStarted) {
+          startReminderCron();
+          reminderStarted = true;
+        }
+      }
+    });
 
-      await handleMessage(sock, msg);
-    }
-  });
+    sock.ev.on('creds.update', saveCreds);
 
-  return sock;
+    sock.ev.on('messages.upsert', async ({ messages, type }) => {
+      if (type !== 'notify') return;
+
+      for (const msg of messages) {
+        if (msg.key.remoteJid === 'status@broadcast') continue;
+
+        try {
+          await handleMessage(sock, msg);
+        } catch (err) {
+          console.error('Gagal memproses pesan:', err);
+        }
+      }
+    });
+
+    return sock;
+  } catch (err) {
+    isStarting = false;
+    throw err;
+  }
 }
 
-// Graceful shutdown
-process.on('SIGINT', () => {
-  console.log('\n\n👋 Ludo Chatbot dimatikan.\n');
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+
+  console.log(`Mencoba reconnect dalam ${Math.round(RECONNECT_DELAY_MS / 1000)} detik...\n`);
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    try {
+      await startBot();
+    } catch (err) {
+      console.error('Gagal reconnect:', err);
+      scheduleReconnect();
+    }
+  }, RECONNECT_DELAY_MS);
+}
+
+function shutdown(signal) {
+  console.log(`\n${signal} diterima. Ludo Chatbot dimatikan.\n`);
+  if (reconnectTimer) clearTimeout(reconnectTimer);
   process.exit(0);
-});
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 process.on('uncaughtException', (err) => {
-  console.error('❌ Uncaught exception:', err);
+  console.error('Uncaught exception:', err);
 });
 
 process.on('unhandledRejection', (reason) => {
-  console.error('❌ Unhandled rejection:', reason);
+  console.error('Unhandled rejection:', reason);
 });
 
-// Start!
 startBot().catch(err => {
-  console.error('❌ Gagal start bot:', err);
+  console.error('Gagal start bot:', err);
   process.exit(1);
 });

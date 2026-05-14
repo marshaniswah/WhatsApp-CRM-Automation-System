@@ -16,6 +16,7 @@ const MESSAGES = require('../config/messages');
 const { saveOrUpdateLead } = require('../services/sheets');
 const { detectIntent } = require('../nlp/intentDetector');
 const { handoverToAdmin } = require('../features/humanFallback');
+const { isWithinBotWorkingHours, buildOutsideWorkingHoursMessage } = require('../utils/operatingHours');
 
 const { handleGreeting } = require('../flows/greeting');
 const { handleDineIn } = require('../flows/dineIn');
@@ -28,11 +29,15 @@ const BOT_NUMBER = process.env.BOT_NUMBER || '6282129447982';
 const ADMIN_NUMBER = process.env.ADMIN_NUMBER || BOT_NUMBER;
 
 /**
- * Ekstrak nomor HP dari JID Baileys
- * "6281234567890@s.whatsapp.net" → "6281234567890"
+ * Ekstrak identifier customer dari JID Baileys.
+ * WhatsApp Business/device baru bisa mengirim JID @lid, jadi jangan asumsi selalu nomor HP.
  */
 function extractPhone(jid) {
-  return jid.replace('@s.whatsapp.net', '').replace('@g.us', '');
+  const raw = String(jid || '').trim();
+  if (raw.endsWith('@s.whatsapp.net')) return raw.replace('@s.whatsapp.net', '');
+  if (raw.endsWith('@lid')) return `lid:${raw.replace('@lid', '')}`;
+  if (raw.endsWith('@g.us')) return raw.replace('@g.us', '');
+  return raw;
 }
 
 function isClosingIntent(text) {
@@ -79,6 +84,11 @@ async function handleMessage(sock, msg) {
 
     console.log(`[MSG] ${phone}: "${text}" -> ${intentResult.intent} (${intentResult.confidence.toFixed(2)})`);
 
+    if (!isWithinBotWorkingHours()) {
+      await sock.sendMessage(jid, { text: buildOutsideWorkingHoursMessage() });
+      return;
+    }
+
     if (isClosingIntent(text)) {
       clearSession(phone);
       const closingMessage = textLower.includes('jadi') || textLower.includes('batal')
@@ -94,12 +104,6 @@ async function handleMessage(sock, msg) {
     const isReset = RESET_KEYWORDS.some(kw => textLower === kw || textLower.startsWith(kw + ' '));
     if (isReset) {
       await handleGreeting(sock, jid, phone);
-      return;
-    }
-
-    if (intentResult.intent === 'HUMAN_SUPPORT') {
-      clearSession(phone);
-      await routeToFlow(sock, jid, phone, text, 'BANTUAN', null);
       return;
     }
 
@@ -139,29 +143,8 @@ async function handleMessage(sock, msg) {
       return;
     }
 
-    // Cek intent dari teks bebas dengan fuzzy matching
-    if (['DINE_IN', 'EVENT', 'NOBAR', 'MENU'].includes(intentResult.intent)) {
-      await routeToFlow(sock, jid, phone, text, intentResult.intent, null, intentResult);
-      return;
-    }
-
-    if (intentResult.intent === 'LOCATION' || intentResult.intent === 'OPENING_HOURS') {
-      await handleBantuan(sock, jid, phone, text, { step: 'WAITING_QUERY' });
-      return;
-    }
-
-    if (intentResult.intent === 'EDIT_BOOKING' || intentResult.intent === 'CANCEL_BOOKING') {
-      await handoverToAdmin(sock, jid, phone, intentResult.intent, text);
-      return;
-    }
-
-    if (intentResult.intent === 'GREETING') {
-      await handleGreeting(sock, jid, phone);
-      return;
-    }
-
-    // Tidak ada yang match, kirim fallback pilihan menu
-    await sock.sendMessage(jid, { text: MESSAGES.INVALID_CHOICE });
+    // Main-menu-first: keyword bebas tidak langsung membuka flow.
+    await handleGreeting(sock, jid, phone);
 
   } catch (err) {
     console.error('[Handler] Error:', err);
@@ -192,7 +175,7 @@ async function routeToFlow(sock, jid, phone, text, flow, session, intentResult =
       await handleEvent(sock, jid, phone, text, { step: 'START' });
       break;
     case 'NOBAR':
-      await handleNobar(sock, jid, phone);
+      await handleEvent(sock, jid, phone, text, { step: 'START' });
       break;
     case 'MENU':
       await handleMenu(sock, jid, phone, intentResult);

@@ -46,6 +46,19 @@ function isPastDateTime(dateInput, timeInput) {
   return target.getTime() < Date.now() - 5 * 60 * 1000;
 }
 
+function getTimeBasedGreeting(date = new Date(), timeZone = 'Asia/Jakarta') {
+  const hour = Number(new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: '2-digit',
+    hour12: false,
+  }).format(date));
+
+  if (hour >= 4 && hour <= 10) return 'Selamat pagi';
+  if (hour >= 11 && hour <= 14) return 'Selamat siang';
+  if (hour >= 15 && hour <= 17) return 'Selamat sore';
+  return 'Selamat malam';
+}
+
 function normalizeYear(value) {
   const year = parseInt(value, 10);
   if (year < 100) return 2000 + year;
@@ -56,4 +69,5 @@ module.exports = {
   normalizeDate,
   normalizeTime,
   isPastDateTime,
+  getTimeBasedGreeting,
 };
