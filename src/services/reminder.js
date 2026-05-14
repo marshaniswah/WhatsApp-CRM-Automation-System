@@ -49,6 +49,8 @@ async function checkAndSendReminders() {
           tanggal: booking.tanggal,
           jam: booking.jam,
           kapasitas: booking.kapasitas,
+          nomorKursi: booking.nomorKursi,
+          request: booking.request,
           area: booking.area,
         });
 

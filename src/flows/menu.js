@@ -7,11 +7,15 @@
 const MESSAGES = require('../config/messages');
 const { clearSession } = require('../services/session');
 const { saveOrUpdateLead } = require('../services/sheets');
+const { buildMenuRecommendation } = require('../features/menuRecommendation');
 
-async function handleMenu(sock, jid, phone) {
+async function handleMenu(sock, jid, phone, intentResult = {}) {
   clearSession(phone);
   await saveOrUpdateLead({ phone, flow: 'MENU', status: 'NEW' });
-  await sock.sendMessage(jid, { text: MESSAGES.MENU_HIGHLIGHT });
+  const text = intentResult.intent === 'MENU'
+    ? buildMenuRecommendation(intentResult.language)
+    : MESSAGES.MENU_HIGHLIGHT;
+  await sock.sendMessage(jid, { text });
 }
 
 module.exports = { handleMenu };

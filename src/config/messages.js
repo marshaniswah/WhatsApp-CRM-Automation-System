@@ -65,6 +65,16 @@ Tanggal, Jam, Jumlah orang, Nama Reservasi, Nomor Kursi, Request
 
 Kalau belum tahu nomor kursi, kakak bisa tulis *bebas*.`,
 
+  DINEIN_FORM_VALIDATION_ERROR: (errors) => `Ada data yang perlu dirapikan dulu ya kak 😊
+
+${errors.map(item => `• ${item}`).join('\n')}
+
+Mohon kirim ulang dengan format:
+*Tanggal, Jam, Jumlah orang, Nama Reservasi, Nomor Kursi, Request*
+
+Contoh:
+*12/05, 19.00, 4 orang, Riky, A1, dekat TV*`,
+
   DINEIN_RECAP: (data) => `Siap kak, kami recap dulu ya 😊
 
 📅 Tanggal: *${data.tanggal}*
@@ -121,6 +131,37 @@ Sampai jumpa di Ludo Sports Kitchen & Coffee kak 👋😊
 
 Ketik *menu* untuk kembali ke menu utama.`,
 
+  DINEIN_DUPLICATE: (data) => `Sepertinya kakak sudah punya reservasi aktif di jadwal ini ya 😊
+
+📅 ${data.tanggal}
+🕖 ${data.jam}
+👥 ${data.kapasitas} orang
+👤 ${data.nama}
+
+Kalau ingin mengubah data reservasi, balas *bantuan* agar admin kami bantu cek manual ya kak.
+
+${CTA_MENU}`,
+
+  DINEIN_SEAT_TAKEN: (data, recommendedSeats = [], recommendedTimes = []) => {
+    const seatsText = recommendedSeats.length > 0
+      ? recommendedSeats.map(seat => `• Kursi ${seat}`).join('\n')
+      : 'Belum ada kursi kosong yang bisa kami rekomendasikan otomatis.';
+    const timesText = recommendedTimes.length > 0
+      ? recommendedTimes.map(time => `• ${data.tanggal}, ${time}`).join('\n')
+      : 'Belum ada jam alternatif otomatis untuk kursi tersebut.';
+
+    return `Mohon maaf kak, kursi *${data.nomorKursi}* untuk *${data.tanggal} jam ${data.jam}* sudah terisi 🙏
+
+Kakak bisa pilih kursi kosong berikut di jam yang sama:
+${seatsText}
+
+Atau kalau tetap ingin kursi *${data.nomorKursi}*, ini jam yang bisa dicoba:
+${timesText}
+
+Balas dengan *nomor kursi* saja, contoh: *${recommendedSeats[0] || '4'}*
+Atau balas tanggal dan jam baru, contoh: *${data.tanggal}, ${recommendedTimes[0] || '20.00'}*`;
+  },
+
   DINEIN_OVER_CAPACITY: (data) => `Untuk reservasi *${data.kapasitas} orang*, kami sarankan dibantu lewat tim event/admin ya kak supaya seating dan kebutuhan acaranya bisa disiapkan lebih rapi.
 
 Kakak bisa balas:
@@ -173,7 +214,8 @@ Kami ingatkan reservasi kakak hari ini ya:
 📅 ${data.tanggal}
 🕖 ${data.jam}
 👥 ${data.kapasitas} orang
-📍 ${data.area}
+🪑 Nomor kursi: ${data.nomorKursi || '-'}
+📝 Request: ${data.request || '-'}
 
 Sampai jumpa di Ludo! 🙌⚽`,
 

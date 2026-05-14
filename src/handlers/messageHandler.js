@@ -11,9 +11,11 @@
 
 require('dotenv').config();
 const { getSession, clearSession } = require('../services/session');
-const { MAIN_MENU_CHOICES, FLOW_KEYWORDS, RESET_KEYWORDS, CLOSING_KEYWORDS } = require('../config/keywords');
+const { MAIN_MENU_CHOICES, RESET_KEYWORDS, CLOSING_KEYWORDS } = require('../config/keywords');
 const MESSAGES = require('../config/messages');
 const { saveOrUpdateLead } = require('../services/sheets');
+const { detectIntent } = require('../nlp/intentDetector');
+const { handoverToAdmin } = require('../features/humanFallback');
 
 const { handleGreeting } = require('../flows/greeting');
 const { handleDineIn } = require('../flows/dineIn');
@@ -31,20 +33,6 @@ const ADMIN_NUMBER = process.env.ADMIN_NUMBER || BOT_NUMBER;
  */
 function extractPhone(jid) {
   return jid.replace('@s.whatsapp.net', '').replace('@g.us', '');
-}
-
-/**
- * Deteksi flow dari pesan (keyword matching)
- * Return: flow key atau null
- */
-function detectFlowFromKeyword(text) {
-  const lower = text.toLowerCase();
-  for (const [flow, keywords] of Object.entries(FLOW_KEYWORDS)) {
-    for (const kw of keywords) {
-      if (lower.includes(kw)) return flow;
-    }
-  }
-  return null;
 }
 
 function isClosingIntent(text) {
@@ -87,8 +75,9 @@ async function handleMessage(sock, msg) {
 
     const phone = extractPhone(jid);
     const textLower = text.toLowerCase();
+    const intentResult = detectIntent(text);
 
-    console.log(`[MSG] ${phone}: "${text}"`);
+    console.log(`[MSG] ${phone}: "${text}" -> ${intentResult.intent} (${intentResult.confidence.toFixed(2)})`);
 
     if (isClosingIntent(text)) {
       clearSession(phone);
@@ -108,7 +97,7 @@ async function handleMessage(sock, msg) {
       return;
     }
 
-    if (['bantuan', 'admin', 'cs', 'customer service'].includes(textLower)) {
+    if (intentResult.intent === 'HUMAN_SUPPORT') {
       clearSession(phone);
       await routeToFlow(sock, jid, phone, text, 'BANTUAN', null);
       return;
@@ -150,10 +139,24 @@ async function handleMessage(sock, msg) {
       return;
     }
 
-    // Cek keyword dari teks bebas
-    const detectedFlow = detectFlowFromKeyword(text);
-    if (detectedFlow) {
-      await routeToFlow(sock, jid, phone, text, detectedFlow, null);
+    // Cek intent dari teks bebas dengan fuzzy matching
+    if (['DINE_IN', 'EVENT', 'NOBAR', 'MENU'].includes(intentResult.intent)) {
+      await routeToFlow(sock, jid, phone, text, intentResult.intent, null, intentResult);
+      return;
+    }
+
+    if (intentResult.intent === 'LOCATION' || intentResult.intent === 'OPENING_HOURS') {
+      await handleBantuan(sock, jid, phone, text, { step: 'WAITING_QUERY' });
+      return;
+    }
+
+    if (intentResult.intent === 'EDIT_BOOKING' || intentResult.intent === 'CANCEL_BOOKING') {
+      await handoverToAdmin(sock, jid, phone, intentResult.intent, text);
+      return;
+    }
+
+    if (intentResult.intent === 'GREETING') {
+      await handleGreeting(sock, jid, phone);
       return;
     }
 
@@ -180,7 +183,7 @@ async function handleMessage(sock, msg) {
 /**
  * Route ke flow yang sesuai
  */
-async function routeToFlow(sock, jid, phone, text, flow, session) {
+async function routeToFlow(sock, jid, phone, text, flow, session, intentResult = {}) {
   switch (flow) {
     case 'DINE_IN':
       await handleDineIn(sock, jid, phone, text, { step: 'START' });
@@ -192,7 +195,7 @@ async function routeToFlow(sock, jid, phone, text, flow, session) {
       await handleNobar(sock, jid, phone);
       break;
     case 'MENU':
-      await handleMenu(sock, jid, phone);
+      await handleMenu(sock, jid, phone, intentResult);
       break;
     case 'BANTUAN':
       await handleBantuan(sock, jid, phone, text, { step: 'START' });

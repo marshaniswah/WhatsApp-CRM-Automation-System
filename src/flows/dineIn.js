@@ -8,11 +8,12 @@ const path = require('path');
 const MESSAGES = require('../config/messages');
 const { getSession, startFlow, updateStep, clearSession } = require('../services/session');
 const {
-  checkDineInAvailability,
-  saveDineInBooking,
   saveOrUpdateLead,
   updateLeadStatus,
 } = require('../services/sheets');
+const { confirmDineInBooking } = require('../services/reservationService');
+const { addDineInWaitlist } = require('../features/waitlist');
+const { validateReservationInput } = require('../utils/validators');
 
 const DENAH_LUDO_PATH = path.resolve(__dirname, '../../alur/Denah Ludo.jpeg');
 const MAX_CAPACITY = parseInt(process.env.MAX_CAPACITY_PER_SLOT, 10) || 40;
@@ -81,7 +82,7 @@ function normalizeDineInData(data) {
     ...data,
     nomorKursi,
     request,
-    // Kolom sheet lama bernama Area. Simpan detail kursi/request di sana agar reminder tetap kompatibel.
+    // Field kompatibilitas untuk reminder/copy lama. Di Sheets, kursi dan request disimpan terpisah.
     area: `Kursi: ${nomorKursi} | Request: ${request}`,
   };
 }
@@ -95,6 +96,14 @@ function parseAlternative(text) {
   const parts = cleaned.split(/[,\s]+/);
   if (parts.length < 2) return null;
   return { tanggal: parts[0], jam: parts[1] };
+}
+
+function parseSeatChoice(text) {
+  const cleaned = String(text || '').trim();
+  if (!cleaned) return null;
+  if (cleaned.includes(',') || /\s/.test(cleaned)) return null;
+  if (/^(menu|bantuan|admin|ya|tidak|revisi|ubah)$/i.test(cleaned)) return null;
+  return cleaned;
 }
 
 async function handleDineIn(sock, jid, phone, text, session) {
@@ -113,6 +122,12 @@ async function handleDineIn(sock, jid, phone, text, session) {
     const data = parseDineInForm(text);
     if (!data) {
       await sock.sendMessage(jid, { text: MESSAGES.DINEIN_FORM_INVALID });
+      return;
+    }
+
+    const validation = validateReservationInput(data);
+    if (!validation.ok) {
+      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_FORM_VALIDATION_ERROR(validation.errors) });
       return;
     }
 
@@ -138,15 +153,25 @@ async function handleDineIn(sock, jid, phone, text, session) {
         return;
       }
 
-      const isAvailable = await checkDineInAvailability(data.tanggal, data.jam, data.kapasitas);
+      const result = await confirmDineInBooking({ ...data, phone });
 
-      if (isAvailable) {
-        await saveDineInBooking({ ...data, phone });
+      if (result.status === 'CONFIRMED') {
         await updateLeadStatus(phone, 'CONFIRMED_BOOKING');
         await sock.sendMessage(jid, { text: MESSAGES.DINEIN_AVAILABLE(data) });
         clearSession(phone);
+      } else if (result.status === 'DUPLICATE') {
+        await sock.sendMessage(jid, { text: MESSAGES.DINEIN_DUPLICATE(data) });
+        clearSession(phone);
+      } else if (result.status === 'SEAT_TAKEN') {
+        updateStep(phone, 'WAITING_SEAT_OR_ALT', {
+          ...data,
+          recommendedSeats: result.recommendedSeats,
+          recommendedTimes: result.recommendedTimes,
+        });
+        await sock.sendMessage(jid, { text: MESSAGES.DINEIN_SEAT_TAKEN(data, result.recommendedSeats, result.recommendedTimes) });
       } else {
         updateStep(phone, 'NOT_AVAILABLE');
+        await addDineInWaitlist(phone, data).catch(() => {});
         await sock.sendMessage(jid, { text: MESSAGES.DINEIN_NOT_AVAILABLE(data) });
       }
       return;
@@ -188,6 +213,30 @@ async function handleDineIn(sock, jid, phone, text, session) {
     }
 
     await sock.sendMessage(jid, { text: MESSAGES.DINEIN_OVER_CAPACITY(getSession(phone).data) });
+    return;
+  }
+
+  if (step === 'WAITING_SEAT_OR_ALT') {
+    const currentSession = getSession(phone);
+    const currentData = currentSession.data;
+    const alt = parseAlternative(text);
+
+    if (alt) {
+      updateStep(phone, 'WAITING_CONFIRM', normalizeDineInData({ ...currentData, ...alt }));
+      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_RECAP(getSession(phone).data) });
+      return;
+    }
+
+    const seatChoice = parseSeatChoice(text);
+    if (seatChoice) {
+      updateStep(phone, 'WAITING_CONFIRM', normalizeDineInData({ ...currentData, nomorKursi: seatChoice }));
+      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_RECAP(getSession(phone).data) });
+      return;
+    }
+
+    await sock.sendMessage(jid, {
+      text: MESSAGES.DINEIN_SEAT_TAKEN(currentData, currentData.recommendedSeats || [], currentData.recommendedTimes || []),
+    });
     return;
   }
 

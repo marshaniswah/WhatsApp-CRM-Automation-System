@@ -11,6 +11,16 @@ const path = require('path');
 const SHEET_ID = process.env.GOOGLE_SHEET_ID;
 const CREDENTIALS_PATH = path.resolve(process.env.GOOGLE_CREDENTIALS_PATH || './credentials/google-service-account.json');
 const MAX_CAPACITY = parseInt(process.env.MAX_CAPACITY_PER_SLOT) || 40;
+const DEFAULT_SEATS = Array.from({ length: 30 }, (_, index) => String(index + 1));
+const SEAT_LIST = (process.env.LUDO_SEATS || '')
+  .split(',')
+  .map(seat => seat.trim())
+  .filter(Boolean);
+const AVAILABLE_SEATS = SEAT_LIST.length > 0 ? SEAT_LIST : DEFAULT_SEATS;
+const RECOMMENDATION_TIMES = (process.env.RESERVATION_TIME_SLOTS || '11.00,12.00,13.00,14.00,15.00,16.00,17.00,18.00,19.00,20.00,21.00,22.00')
+  .split(',')
+  .map(time => time.trim())
+  .filter(Boolean);
 
 // Tab names
 const TAB = {
@@ -89,6 +99,10 @@ function quoteTab(tabName) {
   return `'${String(tabName).replace(/'/g, "''")}'`;
 }
 
+function normalizeSeat(seat) {
+  return String(seat || '').trim().toLowerCase();
+}
+
 // =============================================
 // LEADS DATA
 // =============================================
@@ -165,7 +179,7 @@ async function checkDineInAvailability(tanggal, jam, paxBaru) {
     const row = rows[i];
     const rowTanggal = row[0] || '';
     const rowJam = row[1] || '';
-    const rowStatus = row[6] || '';
+    const rowStatus = row[7] || '';
 
     // Hanya hitung yang statusnya bukan CANCELLED
     if (rowTanggal === tanggal && rowJam === jam && rowStatus !== 'CANCELLED') {
@@ -177,9 +191,66 @@ async function checkDineInAvailability(tanggal, jam, paxBaru) {
   return (totalPax + paxBaru) <= MAX_CAPACITY;
 }
 
+async function getDineInBookingsBySlot(tanggal, jam) {
+  const rows = await getRows(TAB.DINEIN);
+  const bookings = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    const rowTanggal = row[0] || '';
+    const rowJam = row[1] || '';
+    const rowStatus = row[7] || '';
+
+    if (rowTanggal === tanggal && rowJam === jam && rowStatus !== 'CANCELLED') {
+      bookings.push({
+        rowIndex: i + 1,
+        tanggal: rowTanggal,
+        jam: rowJam,
+        kapasitas: parseInt(row[2], 10) || 0,
+        nama: row[3] || '',
+        phone: row[4] || '',
+        nomorKursi: row[5] || '',
+        request: row[6] || '',
+        status: rowStatus,
+      });
+    }
+  }
+
+  return bookings;
+}
+
+async function findSeatConflict(tanggal, jam, nomorKursi) {
+  if (!nomorKursi || normalizeSeat(nomorKursi) === 'bebas') return null;
+  const bookings = await getDineInBookingsBySlot(tanggal, jam);
+  return bookings.find(booking => normalizeSeat(booking.nomorKursi) === normalizeSeat(nomorKursi)) || null;
+}
+
+async function getAvailableSeats(tanggal, jam, limit = 5) {
+  const bookings = await getDineInBookingsBySlot(tanggal, jam);
+  const bookedSeats = new Set(bookings.map(booking => normalizeSeat(booking.nomorKursi)).filter(Boolean));
+  return AVAILABLE_SEATS
+    .filter(seat => !bookedSeats.has(normalizeSeat(seat)))
+    .slice(0, limit);
+}
+
+async function getAvailableTimesForSeat(tanggal, nomorKursi, pax, limit = 5) {
+  const results = [];
+
+  for (const jam of RECOMMENDATION_TIMES) {
+    const seatConflict = await findSeatConflict(tanggal, jam, nomorKursi);
+    const capacityAvailable = await checkDineInAvailability(tanggal, jam, pax);
+    if (!seatConflict && capacityAvailable) {
+      results.push(jam);
+    }
+    if (results.length >= limit) break;
+  }
+
+  return results;
+}
+
 /**
  * Simpan booking dine-in
- * Kolom: Tanggal Reservasi | Jam | Jumlah Pax | Nama | No HP | Area | Status | Reminder Sent
+ * Kolom: Tanggal Reservasi | Jam | Jumlah Pax | Nama | No HP | Kursi | Request | Status | Reminder Sent
  */
 async function saveDineInBooking(data) {
   const row = [
@@ -188,11 +259,36 @@ async function saveDineInBooking(data) {
     data.kapasitas,    // C: Jumlah Pax
     data.nama,         // D: Nama
     data.phone,        // E: No HP
-    data.area,         // F: Area (Indoor/Outdoor)
-    'CONFIRMED',       // G: Status
-    'NO',              // H: Reminder Sent
+    data.nomorKursi,   // F: Kursi
+    data.request || '', // G: Request
+    'CONFIRMED',       // H: Status
+    'NO',              // I: Reminder Sent
   ];
   await appendRow(TAB.DINEIN, row);
+}
+
+async function findDuplicateDineInBooking(phone, tanggal, jam, nama = '') {
+  const rows = await getRows(TAB.DINEIN);
+  const targetName = String(nama || '').trim().toLowerCase();
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i];
+    const rowTanggal = row[0] || '';
+    const rowJam = row[1] || '';
+    const rowNama = String(row[3] || '').trim().toLowerCase();
+    const rowPhone = row[4] || '';
+    const rowStatus = row[7] || '';
+
+    if (
+      rowPhone === phone &&
+      rowTanggal === tanggal &&
+      rowJam === jam &&
+      (!targetName || rowNama === targetName) &&
+      rowStatus !== 'CANCELLED'
+    ) {
+      return { rowIndex: i + 1, row };
+    }
+  }
+  return null;
 }
 
 /**
@@ -206,8 +302,8 @@ async function getPendingDineInReminders() {
 
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
-    const reminderSent = row[7] || 'NO';
-    const status = row[6] || '';
+    const reminderSent = row[8] || 'NO';
+    const status = row[7] || '';
 
     if (reminderSent === 'YES' || status === 'CANCELLED') continue;
 
@@ -230,7 +326,9 @@ async function getPendingDineInReminders() {
           tanggal: row[0],
           jam: row[1],
           kapasitas: row[2],
-          area: row[5],
+          nomorKursi: row[5],
+          request: row[6],
+          area: `Kursi: ${row[5] || '-'} | Request: ${row[6] || '-'}`,
         });
       }
     } catch (e) {
@@ -247,7 +345,7 @@ async function getPendingDineInReminders() {
 async function markReminderSent(rowIndex) {
   const rows = await getRows(TAB.DINEIN);
   const row = [...(rows[rowIndex - 1] || [])];
-  row[7] = 'YES';
+  row[8] = 'YES';
   await updateRow(TAB.DINEIN, rowIndex, row);
 }
 
@@ -297,6 +395,11 @@ module.exports = {
   saveOrUpdateLead,
   updateLeadStatus,
   checkDineInAvailability,
+  getDineInBookingsBySlot,
+  findSeatConflict,
+  getAvailableSeats,
+  getAvailableTimesForSeat,
+  findDuplicateDineInBooking,
   saveDineInBooking,
   getPendingDineInReminders,
   markReminderSent,

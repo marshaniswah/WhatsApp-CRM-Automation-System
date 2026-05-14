@@ -56,8 +56,8 @@ Buat Google Spreadsheet baru dengan 3 tab:
 |---|---|---|---|---|---|---|---|
 
 **Tab 2: `Bookings_DineIn`**
-| A: Tanggal Reservasi | B: Jam | C: Jumlah Pax | D: Nama | E: No HP | F: Area | G: Status | H: Reminder Sent |
-|---|---|---|---|---|---|---|---|
+| A: Tanggal Reservasi | B: Jam | C: Jumlah Pax | D: Nama | E: No HP | F: Kursi | G: Request | H: Status | I: Reminder Sent |
+|---|---|---|---|---|---|---|---|---|
 
 **Tab 3: `Bookings_Event`**
 | A: Jenis Acara | B: Tanggal | C: Jam | D: Estimasi Tamu | E: Kebutuhan | F: Budget | G: Nama PIC | H: No HP PIC | I: Request | J: Status |
@@ -215,7 +215,80 @@ Kirim Greeting
 | `BOT_NUMBER` | Nomor bot (tanpa +) | `6282129447982` |
 | `ADMIN_NUMBER` | Nomor admin untuk escalation | `6281234567890` |
 | `MAX_CAPACITY_PER_SLOT` | Kapasitas maks dine-in per slot | `40` |
+| `LUDO_SEATS` | Daftar kursi/meja untuk rekomendasi otomatis | `1,2,3,4,5,6` |
+| `RESERVATION_TIME_SLOTS` | Slot jam untuk rekomendasi alternatif | `11.00,12.00,13.00,...` |
 | `MENU_LINK` | Link menu lengkap | `https://drive.google.com/...` |
 | `WEBSITE_NOBAR_LINK` | Link website Ludo | `https://ludo.co.id` |
 | `EVENT_QUOTATION_LINK` | Link quotation event | `https://drive.google.com/...` |
 | `SESSION_TIMEOUT_MINUTES` | Timeout session (menit) | `30` |
+
+---
+
+## AI-Lite Upgrade Notes
+
+Bot sekarang memakai intent detection lokal di `src/nlp/intentDetector.js` dengan fuzzy matcher ringan, jadi typo seperti `mau rsrvsi`, `buking meja`, `dne in dong`, atau `menu favorit apa` tetap diarahkan ke flow yang sesuai tanpa API berbayar.
+
+Struktur upgrade utama:
+
+```text
+src/
+  bot/mediaSender.js              # helper kirim text/image/video/link dengan fallback
+  nlp/intentDetector.js           # intent detection lokal
+  nlp/fuzzyMatcher.js             # typo tolerance tanpa dependency tambahan
+  nlp/languageDetector.js         # deteksi ID/EN sederhana
+  features/menuRecommendation.js  # rekomendasi menu berdasarkan waktu
+  features/humanFallback.js       # eskalasi ke admin
+  features/waitlist.js            # waitlist sederhana via Leads_Data
+  services/reservationService.js  # booking confirmation + duplicate prevention
+  utils/dateTime.js               # normalisasi tanggal/jam
+  utils/validators.js             # validasi input reservasi
+  utils/logger.js                 # logger pino terpusat
+```
+
+### Cara Test Intent
+
+Kirim pesan ini ke bot:
+
+```text
+mau rsrvsi
+buking meja buat 4 orang
+dne in dong
+menu favorit apa?
+jam buka?
+lokasi dimana?
+ga jadi
+```
+
+Expected:
+
+- Reservasi typo masuk flow Dine In.
+- Menu favorit memberi rekomendasi sesuai jam.
+- Jam buka/lokasi dijawab lewat flow Bantuan.
+- `ga jadi` menutup percakapan dengan sopan.
+
+### Cara Menambah Intent Baru
+
+Edit `src/nlp/intentDetector.js`, tambahkan object:
+
+```js
+{
+  name: 'PROMO',
+  phrases: ['promo', 'diskon', 'voucher', 'special offer']
+}
+```
+
+Lalu route intent tersebut di `src/handlers/messageHandler.js`.
+
+### Cara Menambah Menu Rekomendasi
+
+Edit `src/features/menuRecommendation.js`, ubah array:
+
+```js
+morning: ['Coffee', 'Iced Latte', 'Fried Rice Ludo']
+```
+
+### Optional Redis / LLM
+
+Untuk sekarang session masih in-memory agar cepat dan gratis. Kalau traffic sudah besar atau bot jalan di beberapa instance, buat adapter Redis di `src/sessions/redisSessionStore.js` lalu ganti pemanggilan `src/services/session.js`.
+
+LLM seperti Gemini/Groq/Ollama sebaiknya opsional saja. Gunakan hanya untuk fallback intent yang confidence rendah, bukan untuk semua pesan, agar bot tetap cepat dan murah.
