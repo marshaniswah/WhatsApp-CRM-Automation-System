@@ -5,14 +5,14 @@ function parseDineInForm(text) {
   if (labeled) return normalizeDineInData(labeled);
 
   const parts = String(text || '').split(',').map(part => part.trim()).filter(Boolean);
-  if (parts.length < 4) return null;
+  if (parts.length < 5) return null;
 
   return normalizeDineInData({
     tanggal: parts[0],
     jam: parts[1],
     jumlahOrang: parseInt(parts[2].replace(/\D/g, ''), 10),
     nama: parts[3],
-    request: parts.slice(4).join(', ') || '-',
+    request: parts.slice(4).join(', '),
   });
 }
 
@@ -32,10 +32,11 @@ function parseLabeledDineInForm(text) {
     else if (key.includes('jumlah') || key.includes('orang') || key.includes('pax')) {
       fields.jumlahOrang = parseInt(value.replace(/\D/g, ''), 10);
     } else if (key.includes('nama')) fields.nama = value;
+    else if (key.includes('kursi') || key.includes('seat') || key.includes('meja')) fields.nomorKursi = value;
     else if (key.includes('request') || key.includes('catatan')) fields.request = value;
   }
 
-  return fields;
+  return Object.keys(fields).length > 0 ? fields : null;
 }
 
 function normalizeDineInData(data) {
@@ -43,8 +44,10 @@ function normalizeDineInData(data) {
   const jam = normalizeTime(data.jam);
   const jumlahOrang = parseInt(data.jumlahOrang, 10);
   const nama = String(data.nama || '').trim();
+  const nomorKursi = String(data.nomorKursi || 'bebas').trim();
+  const request = String(data.request || '').trim();
 
-  if (!tanggal || !jam || !Number.isInteger(jumlahOrang) || jumlahOrang <= 0 || nama.length < 2) {
+  if (!tanggal || !jam || !Number.isInteger(jumlahOrang) || jumlahOrang <= 0 || nama.length < 2 || !request) {
     return null;
   }
 
@@ -54,7 +57,8 @@ function normalizeDineInData(data) {
     jumlahOrang,
     kapasitas: jumlahOrang,
     nama,
-    request: String(data.request || '-').trim() || '-',
+    nomorKursi,
+    request,
   };
 }
 

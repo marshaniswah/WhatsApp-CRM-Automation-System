@@ -2,8 +2,8 @@ function getOperatingHoursConfig() {
   return {
     timezone: process.env.TIMEZONE || 'Asia/Jakarta',
     botWorkingHourStart: process.env.BOT_WORKING_HOUR_START || '10:00',
-    botWorkingHourEnd: process.env.BOT_WORKING_HOUR_END || '01:30',
-    normalLastOrderTime: process.env.NORMAL_LAST_ORDER_TIME || '01:30',
+    botWorkingHourEnd: process.env.BOT_WORKING_HOUR_END || '01:00',
+    normalLastOrderTime: process.env.NORMAL_LAST_ORDER_TIME || '00:30',
     normalAreaCloseTime: process.env.NORMAL_AREA_CLOSE_TIME || '01:00',
     eventClosingFlexible: parseBoolean(process.env.EVENT_CLOSING_FLEXIBLE, true),
   };
@@ -16,9 +16,8 @@ function parseBoolean(value, fallback) {
 
 function buildNormalClosingInfo() {
   const config = getOperatingHoursConfig();
-  return `Jika tidak ada event khusus:
-- Area tutup: ${formatDisplayTime(config.normalAreaCloseTime)}
-- Last order: ${formatDisplayTime(config.normalLastOrderTime)}`;
+  return `Jam operasional Senin-Minggu: 10.00 AM - ${formatDisplayTime(config.normalAreaCloseTime)}
+Last order: ${formatDisplayTime(config.normalLastOrderTime)}`;
 }
 
 function isWithinBotWorkingHours(date = new Date()) {
@@ -34,16 +33,16 @@ function isWithinBotWorkingHours(date = new Date()) {
 
 function buildOutsideWorkingHoursMessage() {
   const config = getOperatingHoursConfig();
-  return `Halo kak 👋
+  return `Halo kak
 
 Saat ini kami sedang di luar jam operasional ya kak.
 Pesan kakak sudah kami terima dan akan dibantu kembali saat jam operasional.
 
-Jam operasional:
-Area tutup: ${formatDisplayTime(config.normalAreaCloseTime)}
+Jam operasional Senin-Minggu:
+10.00 AM - ${formatDisplayTime(config.normalAreaCloseTime)}
 Last order: ${formatDisplayTime(config.normalLastOrderTime)}
 
-Terima kasih kak 😊`;
+Terima kasih kak.`;
 }
 
 function getMinutesInTimezone(date, timeZone) {

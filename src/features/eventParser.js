@@ -14,15 +14,15 @@ function parseLabeledEventForm(text) {
   const fields = {};
   const lines = String(text || '')
     .split(/\n|,/)
-    .map(line => line.trim())
+    .map(normalizeLine)
     .filter(Boolean);
 
   for (const line of lines) {
     const match = line.match(/^([^:：]+)[:：]\s*(.*)$/);
     if (!match) continue;
 
-    const key = match[1].toLowerCase().replace(/\s+/g, ' ');
-    const value = match[2].trim();
+    const key = normalizeLine(match[1]).toLowerCase().replace(/\s+/g, ' ');
+    const value = normalizeLine(match[2]);
 
     if (key.includes('tanggal')) fields.tanggalAcara = value;
     else if (key.includes('jam')) fields.jamMulai = value;
@@ -34,18 +34,16 @@ function parseLabeledEventForm(text) {
       fields.nomorWhatsapp = value;
     } else if (key.includes('jenis') || key.includes('kategori')) fields.kategoriAcara = value;
     else if (key.includes('area') || key.includes('tempat')) fields.areaTempat = value;
-    else if (key.includes('nobar') || key.includes('match')) fields.nobarMatch = value;
     else if (key.includes('request') || key.includes('khusus') || key.includes('catatan')) fields.requestKhusus = value;
   }
 
-  return hasMinimumEventFields(fields) ? fields : null;
+  return Object.keys(fields).length > 0 ? fields : null;
 }
 
 function parseCommaEventForm(text) {
-  const parts = String(text || '').split(',').map(part => part.trim()).filter(Boolean);
+  const parts = String(text || '').split(',').map(normalizeLine).filter(Boolean);
 
-  // New compact order:
-  // Tanggal, Jam, Durasi, Jumlah orang, Nama/PIC, Nomor WA, Kategori, Area, Nobar match, Request
+  // Tanggal, Jam, Durasi, Jumlah orang, Nama/PIC, Nomor WA, Kategori, Area, Request
   if (parts.length >= 9) {
     return {
       tanggalAcara: parts[0],
@@ -56,8 +54,7 @@ function parseCommaEventForm(text) {
       nomorWhatsapp: parts[5],
       kategoriAcara: parts[6],
       areaTempat: parts[7],
-      nobarMatch: parts[8],
-      requestKhusus: parts.slice(9).join(', ') || '-',
+      requestKhusus: parts.slice(8).join(', '),
     };
   }
 
@@ -73,6 +70,7 @@ function normalizeEventData(data) {
   if (!Number.isInteger(jumlahOrang) || jumlahOrang <= 0) return null;
 
   const normalized = {
+    type: 'event',
     tanggalAcara,
     jamMulai,
     durasiAcara: cleanValue(data.durasiAcara),
@@ -81,8 +79,7 @@ function normalizeEventData(data) {
     nomorWhatsapp: cleanValue(data.nomorWhatsapp),
     kategoriAcara: cleanValue(data.kategoriAcara || data.jenisAcara),
     areaTempat: cleanValue(data.areaTempat || data.areaDiinginkan),
-    nobarMatch: cleanValue(data.nobarMatch || '-'),
-    requestKhusus: cleanValue(data.requestKhusus || '-'),
+    requestKhusus: cleanValue(data.requestKhusus),
   };
 
   normalized.jenisAcara = normalized.kategoriAcara;
@@ -99,16 +96,24 @@ function hasMinimumEventFields(data) {
     data.jumlahOrang &&
     data.namaPic &&
     data.nomorWhatsapp &&
-    (data.kategoriAcara || data.jenisAcara) &&
-    (data.areaTempat || data.areaDiinginkan)
+    data.kategoriAcara &&
+    data.areaTempat &&
+    data.requestKhusus
   );
 }
 
+function normalizeLine(line) {
+  return String(line || '')
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .trim();
+}
+
 function cleanValue(value) {
-  return String(value || '').trim();
+  return normalizeLine(value);
 }
 
 module.exports = {
   parseEventForm,
   normalizeEventData,
+  normalizeLine,
 };

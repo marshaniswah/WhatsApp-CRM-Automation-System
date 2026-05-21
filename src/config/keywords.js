@@ -1,6 +1,6 @@
 /**
  * keywords.js
- * Map keyword untuk flow detection dan auto-response Bantuan
+ * Map keyword untuk flow detection dan auto-response Bantuan.
  */
 
 const { buildNormalClosingInfo } = require('../utils/operatingHours');
@@ -14,12 +14,11 @@ const FLOW_KEYWORDS = {
   EVENT: [
     'event', 'evnt', 'acara', 'acar', 'function', 'fuction',
     'gathering', 'gath', 'collab', 'collabs', 'kolaborasi',
-    'kerjasama', 'nobar', 'nonton bareng', 'private event',
-    'privat event', 'birthday', 'ulang tahun', 'ultah',
-    'corporate', 'meeting', 'komunitas', 'komunitas event',
-    'booking event', 'reservasi event', 'sewa tempat',
-    'pakai tempat', 'mau bikin acara', 'rapat', 'anniversary',
-    'launching',
+    'kerjasama', 'private event', 'privat event', 'birthday',
+    'ulang tahun', 'ultah', 'corporate', 'meeting', 'komunitas',
+    'komunitas event', 'booking event', 'reservasi event',
+    'sewa tempat', 'pakai tempat', 'mau bikin acara', 'rapat',
+    'anniversary', 'launching',
   ],
   NOBAR: [
     'nobar', 'nonton', 'nonton bareng', 'match', 'pertandingan',
@@ -40,44 +39,45 @@ const FLOW_KEYWORDS = {
 const HELP_KEYWORDS = {
   JAM_BUKA: {
     triggers: ['jam', 'buka', 'tutup', 'operasional', 'hour', 'open', 'close', 'berapa jam'],
-    response: `Jam operasional normal Ludo Sports Kitchen & Coffee:
+    response: `Jam operasional Ludo Sports Kitchen & Coffee:
 
 ${buildNormalClosingInfo()}
 
 Untuk event, jam selesai bisa menyesuaikan kebutuhan acara dan akan dikonfirmasi kembali oleh tim kami ya kak.
 
-Ada yang bisa kami bantu lagi kak? 😊`,
+Ada yang bisa kami bantu lagi kak?`,
   },
   LOKASI: {
     triggers: ['lokasi', 'alamat', 'dimana', 'maps', 'google maps', 'tempat', 'where', 'address'],
-    response: `📍 Ludo Sports Kitchen & Coffee ada di:
+    response: `Ludo Sports Kitchen & Coffee ada di:
 
-*[Alamat Ludo - isi sesuai lokasi asli]*
+Kiara Artha Park Bandung
+Jl. Kiara Artha No.C23 Blok F&B 4, Kav C21, Kebonwaru, Kec. Batununggal, Kota Bandung, Jawa Barat 40272
 
-Cek Google Maps di sini ya kak 🗺️
-[Link Maps]
+Cek Google Maps di sini ya kak:
+https://maps.app.goo.gl/XPw5TJcTKQC7Mef78
 
-Ada yang bisa kami bantu lagi? 😊`,
+Ada yang bisa kami bantu lagi?`,
   },
   WIFI: {
     triggers: ['wifi', 'wi-fi', 'internet', 'password wifi'],
-    response: `📶 Ludo punya WiFi gratis untuk pelanggan ya kak!
-Password bisa ditanyakan ke staff kami saat datang 😊
+    response: `Ludo punya WiFi gratis untuk pelanggan ya kak.
+Password bisa ditanyakan ke staff kami saat datang.
 
 Ada yang lain yang bisa kami bantu?`,
   },
   PARKIR: {
     triggers: ['parkir', 'parking', 'parker'],
-    response: `🚗 Ludo memiliki area parkir yang tersedia kak!
+    response: `Ludo memiliki area parkir yang tersedia kak.
 
-Ada yang lain yang bisa kami bantu? 😊`,
+Ada yang lain yang bisa kami bantu?`,
   },
 };
 
 const MAIN_MENU_CHOICES = {
   '1': 'DINE_IN',
   '2': 'EVENT',
-  '3': 'EVENT',
+  '3': 'NOBAR',
   '4': 'MENU',
   '5': 'BANTUAN',
 };

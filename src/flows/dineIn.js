@@ -11,7 +11,9 @@ const { sendDineInFormMessages } = require('../features/dineInFlow');
 const { parseDineInForm } = require('../features/dineInParser');
 const { buildDineInRecap } = require('../features/dineInRecap');
 const { saveDineInReservationRequest } = require('../services/dineInService');
-const { sendAdminHandover, notifyAdmin } = require('../features/adminHandover');
+const { sendAdminHandover, startAdminTakeover } = require('../features/adminHandover');
+const { recordInvalidAttempt } = require('../utils/formValidator');
+const { wait, randomInt } = require('../utils/randomMessage');
 
 async function handleDineIn(sock, jid, phone, text, session) {
   const step = session?.step || 'START';
@@ -28,12 +30,19 @@ async function handleDineIn(sock, jid, phone, text, session) {
   if (step === 'WAITING_FORM') {
     const data = parseDineInForm(text);
     if (!data) {
-      await sendAdminHandover(sock, jid, 'Dine In', phone, { rawMessage: text }, 'parse_failed');
-      clearSession(phone);
+      const attempts = recordInvalidAttempt(phone, session);
+      if (attempts >= 3) {
+        await sendAdminHandover(sock, jid, 'Dine In', phone, { rawMessage: text }, 'parse_failed');
+        return;
+      }
+
+      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_FORM_INVALID });
+      await wait(randomInt(700, 1500));
+      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_FORM_TEMPLATE });
       return;
     }
 
-    updateStep(phone, 'WAITING_CONFIRM', data);
+    updateStep(phone, 'WAITING_CONFIRM', { ...data, invalidAttempts: 0 });
     await saveOrUpdateLead({ phone, nama: data.nama, flow: 'DINE_IN', status: 'HOT_LEAD' });
     await sock.sendMessage(jid, { text: buildDineInRecap(data) });
     return;
@@ -47,11 +56,17 @@ async function handleDineIn(sock, jid, phone, text, session) {
         customerJid: jid,
       };
 
-      await saveDineInReservationRequest(data);
-      await updateLeadStatus(phone, 'DINE_IN_PENDING_ADMIN_CONFIRMATION');
-      await notifyAdmin(sock, 'Dine In', phone, data, 'pending_admin_confirmation');
-      clearSession(phone);
-      await sock.sendMessage(jid, { text: MESSAGES.DINEIN_PENDING_ADMIN(data) });
+      try {
+        await saveDineInReservationRequest(data);
+        await updateLeadStatus(phone, 'DINE_IN_PENDING_ADMIN_CONFIRMATION');
+        await startAdminTakeover(sock, jid, 'Dine In Reservation', phone, data, 'customer_confirmed_recap', MESSAGES.DINEIN_PENDING_ADMIN(data));
+      } catch (err) {
+        console.error('[DineIn] Failed to save request:', err.message);
+        await startAdminTakeover(sock, jid, 'Dine In Reservation', phone, {
+          ...data,
+          adminNotes: `Save failed: ${err.message}`,
+        }, 'technical_error_after_recap', MESSAGES.DINEIN_PENDING_ADMIN(data));
+      }
       return;
     }
 

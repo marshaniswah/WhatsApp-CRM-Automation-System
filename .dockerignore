@@ -1,0 +1,9 @@
+node_modules
+npm-debug.log
+.git
+.gitignore
+.env
+logs
+auth_info_baileys
+credentials
+*.log

@@ -11,7 +11,10 @@ const { sendEventFormMessages } = require('../features/eventFlow');
 const { parseEventForm } = require('../features/eventParser');
 const { buildEventRecap, buildEventClosingNote } = require('../features/eventRecap');
 const { checkAndSaveEventRequest } = require('../features/eventAvailability');
-const { notifyAdmin, sendAdminHandover } = require('../features/adminHandover');
+const { sendAdminHandover, startAdminTakeover } = require('../features/adminHandover');
+const { recordInvalidAttempt } = require('../utils/formValidator');
+const { wait, randomInt } = require('../utils/randomMessage');
+const logger = require('../utils/logger');
 
 async function handleEvent(sock, jid, phone, text, session) {
   const step = session?.step || 'START';
@@ -28,13 +31,21 @@ async function handleEvent(sock, jid, phone, text, session) {
   if (step === 'WAITING_FORM') {
     const data = parseEventForm(text);
     if (!data) {
-      await sendAdminHandover(sock, jid, 'Event / Nobar', phone, { rawMessage: text }, 'parse_failed');
-      clearSession(phone);
+      const attempts = recordInvalidAttempt(phone, session);
+      if (attempts >= 3) {
+        await sendAdminHandover(sock, jid, 'Event / Gathering', phone, { rawMessage: text }, 'parse_failed');
+        return;
+      }
+
+      await sock.sendMessage(jid, { text: MESSAGES.EVENT_FORM_INVALID });
+      await wait(randomInt(700, 1500));
+      await sock.sendMessage(jid, { text: MESSAGES.EVENT_FORM_TEMPLATE });
       return;
     }
 
-    updateStep(phone, 'WAITING_CONFIRM', data);
+    updateStep(phone, 'WAITING_CONFIRM', { ...data, invalidAttempts: 0 });
     await saveOrUpdateLead({ phone, nama: data.namaPic, flow: 'EVENT', status: 'HOT_LEAD' });
+    logger.info({ jid, currentFlow: session?.currentFlow || 'EVENT', recapType: 'event', action: 'build_event_recap' });
     await sock.sendMessage(jid, { text: buildEventRecap(data) });
     return;
   }
@@ -50,13 +61,13 @@ async function handleEvent(sock, jid, phone, text, session) {
       try {
         await checkAndSaveEventRequest(data);
         await updateLeadStatus(phone, 'EVENT_PENDING_ADMIN_CONFIRMATION');
-        await notifyAdmin(sock, 'Event / Nobar', phone, data, 'pending_admin_confirmation');
-        clearSession(phone);
-        await sock.sendMessage(jid, { text: MESSAGES.EVENT_AVAILABLE(data) });
+        await startAdminTakeover(sock, jid, 'Event / Gathering', phone, data, 'customer_confirmed_recap', MESSAGES.EVENT_AVAILABLE(data));
       } catch (err) {
         console.error('[Event] Failed to save request:', err.message);
-        await sendAdminHandover(sock, jid, 'Event / Nobar', phone, data, 'technical_error');
-        clearSession(phone);
+        await startAdminTakeover(sock, jid, 'Event / Gathering', phone, {
+          ...data,
+          adminNotes: `Save failed: ${err.message}`,
+        }, 'technical_error_after_recap', MESSAGES.EVENT_AVAILABLE(data));
       }
       return;
     }

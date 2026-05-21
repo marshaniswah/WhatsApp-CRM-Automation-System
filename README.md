@@ -214,6 +214,7 @@ Kirim Greeting
 | `SHEET_EVENT` | Nama tab Event | `Bookings_Event` |
 | `BOT_NUMBER` | Nomor bot (tanpa +) | `6282129447982` |
 | `ADMIN_NUMBER` | Nomor admin untuk escalation | `6281234567890` |
+| `ADMIN_JIDS` | JID admin yang boleh pakai command `/bot` | `6281234567890@s.whatsapp.net` |
 | `MAX_CAPACITY_PER_SLOT` | Kapasitas maks dine-in per slot | `40` |
 | `LUDO_SEATS` | Daftar kursi/meja untuk rekomendasi otomatis | `1,2,3,4,5,6` |
 | `RESERVATION_TIME_SLOTS` | Slot jam untuk rekomendasi alternatif | `11.00,12.00,13.00,...` |
@@ -292,3 +293,101 @@ morning: ['Coffee', 'Iced Latte', 'Fried Rice Ludo']
 Untuk sekarang session masih in-memory agar cepat dan gratis. Kalau traffic sudah besar atau bot jalan di beberapa instance, buat adapter Redis di `src/sessions/redisSessionStore.js` lalu ganti pemanggilan `src/services/session.js`.
 
 LLM seperti Gemini/Groq/Ollama sebaiknya opsional saja. Gunakan hanya untuk fallback intent yang confidence rendah, bukan untuk semua pesan, agar bot tetap cepat dan murah.
+
+---
+
+## Admin Takeover Mode
+
+Jika admin takeover aktif, bot tidak akan membalas customer tersebut sampai admin menjalankan resume.
+
+Command admin:
+
+```text
+/bot pause 628xxxxxxxxxx
+/bot resume 628xxxxxxxxxx
+/bot status 628xxxxxxxxxx
+```
+
+Atur admin yang boleh menjalankan command di `.env`:
+
+```env
+ADMIN_JIDS=628xxxxxxxxxx@s.whatsapp.net,628yyyyyyyyyy@s.whatsapp.net
+```
+
+---
+
+## Jalan Terus di VPS dengan Docker
+
+Mode ini membuat bot jalan di VPS, bukan di laptop. Laptop hanya dipakai untuk upload/update code.
+
+### 1. Upload project ke VPS
+
+Dari laptop:
+
+```powershell
+scp -r "C:\Coolyeah\Research & Project\Ludo Chatbot" chatbot-ludo@82.112.227.210:~/ludo-chatbot
+```
+
+### 2. SSH ke VPS
+
+```bash
+ssh chatbot-ludo@82.112.227.210
+cd ~/ludo-chatbot
+```
+
+### 3. Install Docker di VPS
+
+```bash
+sudo apt update
+sudo apt install -y docker.io docker-compose-plugin
+sudo systemctl enable --now docker
+sudo usermod -aG docker $USER
+```
+
+Logout SSH lalu login lagi agar group `docker` aktif.
+
+### 4. Siapkan file penting di VPS
+
+```bash
+cd ~/ludo-chatbot
+cp .env.example .env
+nano .env
+mkdir -p credentials logs auth_info_baileys
+```
+
+Pastikan service account ada di:
+
+```text
+~/ludo-chatbot/credentials/google-service-account.json
+```
+
+Di `.env`, pastikan:
+
+```env
+GOOGLE_CREDENTIALS_PATH=./credentials/google-service-account.json
+BOT_WORKING_HOUR_START=10:00
+BOT_WORKING_HOUR_END=01:00
+NORMAL_LAST_ORDER_TIME=00:30
+NORMAL_AREA_CLOSE_TIME=01:00
+```
+
+### 5. Jalankan bot
+
+```bash
+docker compose up -d --build
+docker compose logs -f ludo-chatbot
+```
+
+Saat pertama kali jalan, scan QR WhatsApp dari log. Setelah berhasil login, session WhatsApp tersimpan di folder `auth_info_baileys`, jadi tidak perlu scan ulang selama folder itu tidak dihapus.
+
+### 6. Command penting
+
+```bash
+docker compose ps
+docker compose logs -f ludo-chatbot
+docker compose restart ludo-chatbot
+docker compose down
+docker compose up -d --build
+```
+
+Container memakai `restart: unless-stopped`, jadi bot otomatis hidup lagi setelah VPS reboot atau container crash.

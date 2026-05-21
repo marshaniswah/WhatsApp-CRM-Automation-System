@@ -1,96 +1,68 @@
 /**
  * messageHandler.js
- * Router utama: semua pesan masuk diproses di sini
- * 
- * Logic:
- * 1. Skip pesan dari grup & dari bot sendiri
- * 2. Cek apakah ada session aktif → lanjutkan flow
- * 3. Jika tidak ada session → cek keyword/angka → arahkan ke flow
- * 4. Jika tidak dikenali → kirim greeting
+ * Main router with main-menu-first behavior and admin takeover guard.
  */
 
 require('dotenv').config();
-const { getSession, clearSession } = require('../services/session');
-const { MAIN_MENU_CHOICES, RESET_KEYWORDS, CLOSING_KEYWORDS } = require('../config/keywords');
 const MESSAGES = require('../config/messages');
+const { MAIN_MENU_CHOICES, CLOSING_KEYWORDS } = require('../config/keywords');
 const { saveOrUpdateLead } = require('../services/sheets');
-const { detectIntent } = require('../nlp/intentDetector');
-const { handoverToAdmin } = require('../features/humanFallback');
+const {
+  SESSION_STATUS,
+  getSession,
+  resetSession,
+  setAdminTakeover,
+} = require('../services/session');
 const { isWithinBotWorkingHours, buildOutsideWorkingHoursMessage } = require('../utils/operatingHours');
+const { extractCustomerKey, isAdminJid } = require('../utils/jid');
+const { isAdminCommand, handleAdminCommand } = require('../admin/adminCommands');
+const { sendMainMenu } = require('../bot/mainMenu');
+const { notifyAdmins } = require('../admin/adminNotification');
+const logger = require('../utils/logger');
 
-const { handleGreeting } = require('../flows/greeting');
 const { handleDineIn } = require('../flows/dineIn');
 const { handleEvent } = require('../flows/event');
-const { handleNobar } = require('../flows/nobar');
 const { handleMenu } = require('../flows/menu');
 const { handleBantuan } = require('../flows/bantuan');
+const { handleNobar } = require('../flows/nobar');
 
-const BOT_NUMBER = process.env.BOT_NUMBER || '6282129447982';
-const ADMIN_NUMBER = process.env.ADMIN_NUMBER || BOT_NUMBER;
-
-/**
- * Ekstrak identifier customer dari JID Baileys.
- * WhatsApp Business/device baru bisa mengirim JID @lid, jadi jangan asumsi selalu nomor HP.
- */
-function extractPhone(jid) {
-  const raw = String(jid || '').trim();
-  if (raw.endsWith('@s.whatsapp.net')) return raw.replace('@s.whatsapp.net', '');
-  if (raw.endsWith('@lid')) return `lid:${raw.replace('@lid', '')}`;
-  if (raw.endsWith('@g.us')) return raw.replace('@g.us', '');
-  return raw;
-}
-
-function isClosingIntent(text) {
-  const lower = text.toLowerCase().trim();
-  const exactMatch = CLOSING_KEYWORDS.some(kw => lower === kw);
-  const phraseMatch = ['terima kasih', 'makasih', 'thanks', 'thank you', 'ga jadi', 'gak jadi', 'batal aja']
-    .some(phrase => lower.includes(phrase));
-  return exactMatch || phraseMatch;
-}
-
-async function notifyAdmin(sock, phone, message) {
-  if (!ADMIN_NUMBER) return;
-  await sock.sendMessage(`${ADMIN_NUMBER}@s.whatsapp.net`, { text: message });
-}
-
-/**
- * Main message handler
- */
 async function handleMessage(sock, msg) {
+  const jid = msg.key?.remoteJid;
+  if (!jid || jid.endsWith('@g.us') || msg.key.fromMe) return;
+
+  const text = getMessageText(msg);
+  if (!text) return;
+
   try {
-    // Ambil JID pengirim
-    const jid = msg.key.remoteJid;
-    if (!jid) return;
+    if (isAdminJid(jid) && isAdminCommand(text)) {
+      await handleAdminCommand(sock, msg, text);
+      return;
+    }
 
-    // Skip pesan dari grup
-    if (jid.endsWith('@g.us')) return;
+    const customer = extractCustomerKey(jid);
+    const session = getSession(customer);
+    const textLower = text.trim().toLowerCase();
 
-    // Skip pesan dari bot sendiri
-    if (msg.key.fromMe) return;
-
-    // Ambil teks pesan
-    const text = (
-      msg.message?.conversation ||
-      msg.message?.extendedTextMessage?.text ||
-      msg.message?.imageMessage?.caption ||
-      ''
-    ).trim();
-
-    if (!text) return;
-
-    const phone = extractPhone(jid);
-    const textLower = text.toLowerCase();
-    const intentResult = detectIntent(text);
-
-    console.log(`[MSG] ${phone}: "${text}" -> ${intentResult.intent} (${intentResult.confidence.toFixed(2)})`);
+    if (session?.status === SESSION_STATUS.ADMIN_TAKEOVER) {
+      await handleAdminTakeoverCustomerMessage(sock, jid, customer, textLower, session);
+      if (isBotReturnCommand(textLower) || session.lastStep === 'admin_return_confirmation') return;
+      console.log(`[BOT PAUSED] Admin takeover active for ${customer}`);
+      return;
+    }
 
     if (!isWithinBotWorkingHours()) {
       await sock.sendMessage(jid, { text: buildOutsideWorkingHoursMessage() });
       return;
     }
 
-    if (isClosingIntent(text)) {
-      clearSession(phone);
+    if (isMenuCommand(textLower)) {
+      resetSession(customer);
+      await sendMainMenu(sock, jid, customer);
+      return;
+    }
+
+    if (isClosingIntent(textLower)) {
+      resetSession(customer);
       const closingMessage = textLower.includes('jadi') || textLower.includes('batal')
         ? MESSAGES.CLOSING_CANCEL
         : MESSAGES.CLOSING_THANKS;
@@ -98,94 +70,150 @@ async function handleMessage(sock, msg) {
       return;
     }
 
-    // ─────────────────────────────────────────────
-    // Cek reset keywords (kembali ke main menu)
-    // ─────────────────────────────────────────────
-    const isReset = RESET_KEYWORDS.some(kw => textLower === kw || textLower.startsWith(kw + ' '));
-    if (isReset) {
-      await handleGreeting(sock, jid, phone);
+    if (!session || session.status === SESSION_STATUS.NEW || session.status === SESSION_STATUS.COMPLETED || !session.currentFlow) {
+      await sendMainMenu(sock, jid, customer);
       return;
     }
 
-    // ─────────────────────────────────────────────
-    // Cek session aktif
-    // ─────────────────────────────────────────────
-    const session = getSession(phone);
-
-    if (session) {
-      // Lanjutkan flow yang sedang aktif
-      switch (session.flow) {
-        case 'DINE_IN':
-          await handleDineIn(sock, jid, phone, text, session);
-          return;
-        case 'EVENT':
-          await handleEvent(sock, jid, phone, text, session);
-          return;
-        case 'BANTUAN':
-          await handleBantuan(sock, jid, phone, text, session);
-          return;
-        default:
-          // Flow tidak dikenali, reset
-          await handleGreeting(sock, jid, phone);
-          return;
-      }
-    }
-
-    // ─────────────────────────────────────────────
-    // Tidak ada session — deteksi flow dari input
-    // ─────────────────────────────────────────────
-
-    // Cek pilihan angka 1-5
-    const trimmed = text.trim();
-    if (MAIN_MENU_CHOICES[trimmed]) {
-      const flow = MAIN_MENU_CHOICES[trimmed];
-      await routeToFlow(sock, jid, phone, text, flow, null);
+    if (session.currentFlow === 'main_menu') {
+      await handleMainMenuSelection(sock, jid, customer, textLower);
       return;
     }
 
-    // Main-menu-first: keyword bebas tidak langsung membuka flow.
-    await handleGreeting(sock, jid, phone);
+    if (session.currentFlow === 'DINE_IN' || session.currentFlow === 'dine_in') {
+      logger.info({ jid, currentFlow: session.currentFlow, lastStep: session.lastStep || session.step, action: 'routing_to_dine_in_flow' });
+      await handleDineIn(sock, jid, customer, text, session);
+      return;
+    }
 
+    if (session.currentFlow === 'EVENT' || session.currentFlow === 'event') {
+      logger.info({ jid, currentFlow: session.currentFlow, lastStep: session.lastStep || session.step, action: 'routing_to_event_flow' });
+      await handleEvent(sock, jid, customer, text, session);
+      return;
+    }
+
+    if (session.currentFlow === 'NOBAR' || session.currentFlow === 'nobar') {
+      logger.info({ jid, currentFlow: session.currentFlow, lastStep: session.lastStep || session.step, action: 'routing_to_nobar_flow' });
+      await handleNobar(sock, jid, customer, text, session);
+      return;
+    }
+
+    if (session.currentFlow === 'BANTUAN' || session.currentFlow === 'bantuan') {
+      logger.info({ jid, currentFlow: session.currentFlow, lastStep: session.lastStep || session.step, action: 'routing_to_help_flow' });
+      await handleBantuan(sock, jid, customer, text, session);
+      return;
+    }
+
+    await sendMainMenu(sock, jid, customer);
   } catch (err) {
     console.error('[Handler] Error:', err);
-    try {
-      const jid = msg.key?.remoteJid;
-      const phone = jid ? extractPhone(jid) : 'unknown';
-      if (jid) await sock.sendMessage(jid, { text: MESSAGES.TECHNICAL_HANDOVER || MESSAGES.ERROR_GENERIC });
-      await saveOrUpdateLead({
-        phone,
-        flow: 'ERROR',
-        status: 'TECHNICAL_ERROR',
-        notes: err?.message || String(err),
-      }).catch(() => {});
-      await notifyAdmin(sock, phone, MESSAGES.ADMIN_TECHNICAL_ERROR(phone, err?.stack || err?.message || String(err))).catch(() => {});
-    } catch (_) {}
+    await handleTechnicalError(sock, jid, text, err);
   }
 }
 
-/**
- * Route ke flow yang sesuai
- */
-async function routeToFlow(sock, jid, phone, text, flow, session, intentResult = {}) {
-  switch (flow) {
-    case 'DINE_IN':
-      await handleDineIn(sock, jid, phone, text, { step: 'START' });
-      break;
-    case 'EVENT':
-      await handleEvent(sock, jid, phone, text, { step: 'START' });
-      break;
-    case 'NOBAR':
-      await handleEvent(sock, jid, phone, text, { step: 'START' });
-      break;
-    case 'MENU':
-      await handleMenu(sock, jid, phone, intentResult);
-      break;
-    case 'BANTUAN':
-      await handleBantuan(sock, jid, phone, text, { step: 'START' });
-      break;
-    default:
-      await handleGreeting(sock, jid, phone);
+async function handleMainMenuSelection(sock, jid, customer, textLower) {
+  const choice = MAIN_MENU_CHOICES[textLower];
+  if (!choice) {
+    await sock.sendMessage(jid, { text: MESSAGES.INVALID_CHOICE });
+    return;
   }
+
+  if (choice === 'DINE_IN') {
+    await handleDineIn(sock, jid, customer, textLower, { step: 'START', currentFlow: 'DINE_IN' });
+    return;
+  }
+
+  if (choice === 'EVENT' || choice === 'NOBAR') {
+    if (choice === 'NOBAR') {
+      await handleNobar(sock, jid, customer, textLower, { step: 'START', currentFlow: 'NOBAR' });
+      return;
+    }
+    await handleEvent(sock, jid, customer, textLower, { step: 'START', currentFlow: 'EVENT' });
+    return;
+  }
+
+  if (choice === 'MENU') {
+    await handleMenu(sock, jid, customer);
+    return;
+  }
+
+  if (choice === 'BANTUAN') {
+    await handleBantuan(sock, jid, customer, textLower, { step: 'START', currentFlow: 'BANTUAN' });
+    return;
+  }
+
+  await sock.sendMessage(jid, { text: MESSAGES.INVALID_CHOICE });
+}
+
+async function handleAdminTakeoverCustomerMessage(sock, jid, customer, textLower, session) {
+  if (session.lastStep === 'admin_return_confirmation') {
+    if (textLower === '1' || textLower.includes('ya')) {
+      resetSession(customer);
+      await sendMainMenu(sock, jid, customer);
+      return;
+    }
+
+    if (textLower === '2' || textLower.includes('tidak') || textLower.includes('lanjut')) {
+      setAdminTakeover(customer, session.handoverReason || 'admin_takeover');
+      await sock.sendMessage(jid, { text: MESSAGES.BOT_RETURN_CANCELLED });
+      return;
+    }
+
+    await sock.sendMessage(jid, { text: MESSAGES.BOT_RETURN_CONFIRMATION });
+    return;
+  }
+
+  if (isBotReturnCommand(textLower)) {
+    const { updateSession } = require('../services/session');
+    updateSession(customer, {
+      lastStep: 'admin_return_confirmation',
+      step: 'admin_return_confirmation',
+    });
+    await sock.sendMessage(jid, { text: MESSAGES.BOT_RETURN_CONFIRMATION });
+  }
+}
+
+async function handleTechnicalError(sock, jid, originalText, err) {
+  const customer = jid ? extractCustomerKey(jid) : 'unknown';
+  if (jid) await sock.sendMessage(jid, { text: MESSAGES.TECHNICAL_HANDOVER || MESSAGES.ERROR_GENERIC });
+
+  await saveOrUpdateLead({
+    phone: customer,
+    flow: 'ERROR',
+    status: 'TECHNICAL_ERROR',
+    notes: err?.message || String(err),
+  }).catch(() => {});
+
+  await notifyAdmins(sock, 'Technical Error', customer, {
+    rawMessage: originalText,
+    request: err?.stack || err?.message || String(err),
+  }, 'technical_error').catch(() => {});
+
+  setAdminTakeover(customer, 'technical_error');
+}
+
+function getMessageText(msg) {
+  return (
+    msg.message?.conversation ||
+    msg.message?.extendedTextMessage?.text ||
+    msg.message?.imageMessage?.caption ||
+    ''
+  ).trim();
+}
+
+function isMenuCommand(textLower) {
+  return textLower === 'menu';
+}
+
+function isBotReturnCommand(textLower) {
+  return ['bot', 'chatbot', 'menu bot'].includes(textLower);
+}
+
+function isClosingIntent(textLower) {
+  const exactMatch = CLOSING_KEYWORDS.some(kw => textLower === kw);
+  const phraseMatch = ['terima kasih', 'makasih', 'thanks', 'thank you', 'ga jadi', 'gak jadi', 'batal aja']
+    .some(phrase => textLower.includes(phrase));
+  return exactMatch || phraseMatch;
 }
 
 module.exports = { handleMessage };

@@ -251,7 +251,7 @@ async function getAvailableTimesForSeat(tanggal, nomorKursi, pax, limit = 5) {
 /**
  * Simpan request dine-in.
  * Kolom: reservation_id | created_at | customer_jid | tanggal | jam | jumlah_orang |
- * nama | request | status | admin_notes
+ * nama | kursi | request | status | admin_notes
  */
 async function saveDineInBooking(data) {
   const row = [
@@ -262,6 +262,7 @@ async function saveDineInBooking(data) {
     data.jam,
     data.jumlahOrang || data.kapasitas,
     data.nama,
+    data.nomorKursi || '',
     data.request || '',
     data.status || 'pending_admin_confirmation',
     data.adminNotes || '',
