@@ -225,9 +225,10 @@ def make_classifier_dataset(df, batch_size=BATCH_SIZE, shuffle=False, augment=Fa
     if shuffle:
         ds = ds.shuffle(buffer_size=len(df), seed=SEED, reshuffle_each_iteration=True)
     ds = ds.map(lambda x, y: decode_image(x, y, IMG_SIZE, False), num_parallel_calls=AUTOTUNE)
+    ds = ds.batch(batch_size)
     if augment:
         ds = ds.map(lambda x, y: (classification_augmentation(x, training=True), y), num_parallel_calls=AUTOTUNE)
-    return ds.batch(batch_size).prefetch(AUTOTUNE)
+    return ds.prefetch(AUTOTUNE)
 
 
 def make_gan_dataset(df, batch_size=GAN_BATCH_SIZE):

@@ -1,341 +1,178 @@
-# Ludo Sports Kitchen & Coffee — WA Chatbot
+# Ludo Sports Kitchen & Coffee - WhatsApp Chatbot
 
-Chatbot WhatsApp rule-based untuk Ludo Sports Kitchen & Coffee. Menangani reservasi Dine-In, Event, Nobar, info Menu, dan Bantuan — terintegrasi dengan Google Sheets sebagai CRM.
+Dokumentasi ini menjelaskan cara setup, menjalankan, update, monitoring, dan troubleshooting WhatsApp chatbot Ludo Sports Kitchen & Coffee.
 
----
+Bot menggunakan:
 
-## Tech Stack
+- Node.js
+- Baileys untuk koneksi WhatsApp
+- Google Sheets API sebagai CRM sederhana
+- Docker untuk production deployment
+- PM2 sebagai opsi alternatif tanpa Docker
 
-- **Runtime**: Node.js 18+
-- **WA Library**: Baileys (@whiskeysockets/baileys)
-- **Database/CRM**: Google Sheets API v4
-- **Process Manager**: PM2
-- **Scheduler**: node-cron
+## Fitur Utama
 
----
+- Main menu berbasis angka.
+- Dine In Reservation.
+- Event / Function / Gathering / Collabs.
+- Nobar / Watch Party.
+- Admin handover.
+- Working hours restriction.
+- Google Sheets logging.
+- Docker healthcheck dan watchdog agar bot lebih tahan mati/stuck.
 
-## Struktur Folder
+## Struktur Folder Penting
 
-```
+```text
 ludo-chatbot/
-├── index.js                      # Entry point
-├── ecosystem.config.js           # PM2 config
-├── .env                          # Environment variables (jangan di-commit!)
-├── src/
-│   ├── flows/
-│   │   ├── greeting.js           # Main menu
-│   │   ├── dineIn.js             # Reservasi dine-in
-│   │   ├── event.js              # Event/gathering
-│   │   ├── nobar.js              # Nobar
-│   │   ├── menu.js               # Pilihan menu
-│   │   └── bantuan.js            # Bantuan + keyword detection
-│   ├── services/
-│   │   ├── sheets.js             # Google Sheets CRUD
-│   │   ├── session.js            # State machine per user
-│   │   └── reminder.js           # Cron job reminder H-3 jam
-│   ├── handlers/
-│   │   └── messageHandler.js     # Router utama
-│   └── config/
-│       ├── keywords.js           # Keyword map
-│       └── messages.js           # Template pesan (edit di sini!)
-├── credentials/
-│   └── google-service-account.json  # Service account Google (jangan di-commit!)
-└── auth_info_baileys/            # Session WA (auto-generated)
+|-- index.js                    # Entry point bot
+|-- Dockerfile                  # Build image Docker
+|-- docker-compose.yml          # Konfigurasi container
+|-- ecosystem.config.js         # Konfigurasi PM2
+|-- .env.example                # Contoh environment variables
+|-- README.md                   # Dokumentasi ini
+|-- auth_info_baileys/          # Session WhatsApp, auto-generated
+|-- credentials/                # Google service account JSON
+|-- logs/                       # Log aplikasi
+`-- src/
+    |-- handlers/               # Router pesan WhatsApp
+    |-- flows/                  # Flow Dine In, Event, Menu, Bantuan
+    |-- features/               # Parser, recap, handover, helpers flow
+    |-- services/               # Google Sheets, session, reminder
+    |-- config/                 # Messages dan keywords
+    |-- utils/                  # Date/time, operating hours, logger
+    `-- sessions/               # Session store
 ```
 
----
+## Persyaratan
+
+Untuk mode Docker:
+
+- VPS/Linux server
+- Docker
+- Docker Compose plugin
+- Google Sheets API credentials
+- Nomor WhatsApp yang akan dijadikan bot
+
+Untuk mode non-Docker:
+
+- Node.js 18 atau lebih baru
+- npm
+- PM2
 
 ## Setup Google Sheets
 
-### 1. Buat Spreadsheet
+Buat Google Spreadsheet dan siapkan tab berikut.
 
-Buat Google Spreadsheet baru dengan 3 tab:
+### 1. `Leads_Data`
 
-**Tab 1: `Leads_Data`**
-| A: Tanggal | B: Nama | C: No HP | D: Source | E: Flow | F: Status | G: Revenue | H: Notes |
-|---|---|---|---|---|---|---|---|
+```text
+Tanggal | Nama | No HP | Source | Flow | Status | Revenue | Notes
+```
 
-**Tab 2: `Bookings_DineIn`**
-| A: Tanggal Reservasi | B: Jam | C: Jumlah Pax | D: Nama | E: No HP | F: Kursi | G: Request | H: Status | I: Reminder Sent |
-|---|---|---|---|---|---|---|---|---|
+### 2. `DineInReservations`
 
-**Tab 3: `Bookings_Event`**
-| A: Jenis Acara | B: Tanggal | C: Jam | D: Estimasi Tamu | E: Kebutuhan | F: Budget | G: Nama PIC | H: No HP PIC | I: Request | J: Status |
-|---|---|---|---|---|---|---|---|---|---|
+```text
+reservation_id | created_at | customer_jid | tanggal | jam | jumlah_orang | nama | request | status | admin_notes
+```
 
-> **PENTING**: Baris pertama di setiap tab adalah header. Bot mulai baca dari baris ke-2.
+Status yang digunakan:
 
-### 2. Setup Google Cloud
+```text
+pending_admin_confirmation
+confirmed
+need_revision
+cancelled
+unavailable
+```
 
-1. Buka [Google Cloud Console](https://console.cloud.google.com)
-2. Buat project baru (atau gunakan yang ada)
-3. Enable **Google Sheets API**
-4. Buat **Service Account**:
-   - IAM & Admin → Service Accounts → Create Service Account
-   - Download JSON key → simpan sebagai `credentials/google-service-account.json`
-5. Copy email service account (format: `xxx@xxx.iam.gserviceaccount.com`)
-6. **Share Google Sheets** ke email service account tersebut dengan role **Editor**
-7. Copy **Sheet ID** dari URL: `https://docs.google.com/spreadsheets/d/[SHEET_ID]/edit`
+### 3. `Events`
 
----
+```text
+event_id | created_at | customer_jid | tanggal_acara | jam_mulai | durasi_acara | jumlah_orang | nama_pic | nomor_whatsapp | kategori_acara | area_tempat | nobar_match | request_khusus | status | admin_notes
+```
 
-## Setup VPS (Pertama Kali)
+Status yang digunakan:
+
+```text
+pending_admin_confirmation
+confirmed
+need_revision
+cancelled
+unavailable
+```
+
+## Setup Google Cloud Credentials
+
+1. Buka Google Cloud Console.
+2. Buat project atau pilih project yang sudah ada.
+3. Enable Google Sheets API.
+4. Buat Service Account.
+5. Download JSON key.
+6. Simpan file JSON ke:
+
+```text
+credentials/google-service-account.json
+```
+
+7. Share Google Spreadsheet ke email service account tersebut dengan role Editor.
+8. Copy Sheet ID dari URL Google Sheets:
+
+```text
+https://docs.google.com/spreadsheets/d/SHEET_ID/edit
+```
+
+## Setup Environment
+
+Copy `.env.example` menjadi `.env`.
 
 ```bash
-# 1. SSH ke VPS
-ssh chatbot-ludo@82.112.227.210
-
-# 2. Install Node.js 20
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-sudo apt-get install -y nodejs
-
-# 3. Verifikasi
-node --version   # harus >= 18
-npm --version
-
-# 4. Install PM2
-npm install -g pm2
-
-# 5. Upload project (dari local, jalankan di PowerShell/CMD local)
-# scp -r "c:\Coolyeah\Research & Project\Ludo Chatbot" chatbot-ludo@82.112.227.210:~/ludo-chatbot
-
-# 6. Masuk ke folder project
-cd ~/ludo-chatbot
-
-# 7. Install dependencies
-npm install
-
-# 8. Setup .env
 cp .env.example .env
 nano .env
-# Isi: GOOGLE_SHEET_ID, ADMIN_NUMBER, MENU_LINK, dll.
-
-# 9. Upload credentials Google (dari local)
-# mkdir credentials
-# scp credentials/google-service-account.json chatbot-ludo@82.112.227.210:~/ludo-chatbot/credentials/
-
-# 10. Buat folder logs
-mkdir -p logs
 ```
 
----
-
-## Jalankan Bot (Pertama Kali — Scan QR)
-
-```bash
-# Jalankan langsung untuk scan QR
-node index.js
-```
-
-- QR code akan muncul di terminal
-- Buka WhatsApp di HP nomor `+6282129447982`
-- Klik ⋮ (tiga titik) → **Linked devices** → **Link a device**
-- Scan QR code di terminal
-- Setelah terhubung, tekan `Ctrl+C`
-
----
-
-## Jalankan via PM2 (Production)
-
-```bash
-# Start bot
-pm2 start ecosystem.config.js
-
-# Cek status
-pm2 status
-
-# Lihat log real-time
-pm2 logs ludo-chatbot
-
-# Restart bot
-pm2 restart ludo-chatbot
-
-# Stop bot
-pm2 stop ludo-chatbot
-
-# Auto-start saat VPS reboot
-pm2 save
-pm2 startup
-# Ikuti instruksi yang muncul (copy-paste command yang dikasih PM2)
-```
-
----
-
-## Kustomisasi Pesan Bot
-
-Edit file `src/config/messages.js` untuk mengubah teks pesan tanpa menyentuh logic.
-
-Edit file `src/config/keywords.js` untuk menambah/mengubah keyword detection.
-
----
-
-## Flow Chatbot
-
-```
-User kirim pesan
-      ↓
-Apakah keyword "reset" (halo/menu/batal)?
-      ↓ Ya → Kirim Greeting
-      ↓ Tidak
-Apakah ada session aktif?
-      ↓ Ya → Lanjutkan flow (dine-in/event/bantuan)
-      ↓ Tidak
-Apakah pilihan 1-5?
-      ↓ Ya → Route ke flow
-      ↓ Tidak
-Apakah ada keyword flow (reservasi/event/nobar/menu)?
-      ↓ Ya → Route ke flow
-      ↓ Tidak
-Kirim Greeting
-```
-
----
-
-## Troubleshooting
-
-| Problem | Solusi |
-|---|---|
-| QR expired | Restart `node index.js` dan scan ulang |
-| Bot tidak reply | Cek `pm2 logs ludo-chatbot` untuk error |
-| Data tidak masuk Sheets | Pastikan Sheet ID benar dan service account sudah di-share |
-| Bot di-ban WA | Matikan bot, tunggu beberapa jam, ganti nomor jika perlu |
-| Session tidak reset | User ketik "menu" untuk reset ke main menu |
-
----
-
-## Environment Variables
-
-| Variable | Keterangan | Contoh |
-|---|---|---|
-| `GOOGLE_SHEET_ID` | ID Google Spreadsheet | `1BxiMVs0XRA5...` |
-| `GOOGLE_CREDENTIALS_PATH` | Path ke service account JSON | `./credentials/google-service-account.json` |
-| `SHEET_LEADS` | Nama tab Leads | `Leads_Data` |
-| `SHEET_DINEIN` | Nama tab Dine-In | `Bookings_DineIn` |
-| `SHEET_EVENT` | Nama tab Event | `Bookings_Event` |
-| `BOT_NUMBER` | Nomor bot (tanpa +) | `6282129447982` |
-| `ADMIN_NUMBER` | Nomor admin untuk escalation | `6281234567890` |
-| `ADMIN_JIDS` | JID admin yang boleh pakai command `/bot` | `6281234567890@s.whatsapp.net` |
-| `MAX_CAPACITY_PER_SLOT` | Kapasitas maks dine-in per slot | `40` |
-| `LUDO_SEATS` | Daftar kursi/meja untuk rekomendasi otomatis | `1,2,3,4,5,6` |
-| `RESERVATION_TIME_SLOTS` | Slot jam untuk rekomendasi alternatif | `11.00,12.00,13.00,...` |
-| `MENU_LINK` | Link menu lengkap | `https://drive.google.com/...` |
-| `WEBSITE_NOBAR_LINK` | Link website Ludo | `https://ludo.co.id` |
-| `EVENT_QUOTATION_LINK` | Link quotation event | `https://drive.google.com/...` |
-| `SESSION_TIMEOUT_MINUTES` | Timeout session (menit) | `30` |
-
----
-
-## AI-Lite Upgrade Notes
-
-Bot sekarang memakai intent detection lokal di `src/nlp/intentDetector.js` dengan fuzzy matcher ringan, jadi typo seperti `mau rsrvsi`, `buking meja`, `dne in dong`, atau `menu favorit apa` tetap diarahkan ke flow yang sesuai tanpa API berbayar.
-
-Struktur upgrade utama:
-
-```text
-src/
-  bot/mediaSender.js              # helper kirim text/image/video/link dengan fallback
-  nlp/intentDetector.js           # intent detection lokal
-  nlp/fuzzyMatcher.js             # typo tolerance tanpa dependency tambahan
-  nlp/languageDetector.js         # deteksi ID/EN sederhana
-  features/menuRecommendation.js  # rekomendasi menu berdasarkan waktu
-  features/humanFallback.js       # eskalasi ke admin
-  features/waitlist.js            # waitlist sederhana via Leads_Data
-  services/reservationService.js  # booking confirmation + duplicate prevention
-  utils/dateTime.js               # normalisasi tanggal/jam
-  utils/validators.js             # validasi input reservasi
-  utils/logger.js                 # logger pino terpusat
-```
-
-### Cara Test Intent
-
-Kirim pesan ini ke bot:
-
-```text
-mau rsrvsi
-buking meja buat 4 orang
-dne in dong
-menu favorit apa?
-jam buka?
-lokasi dimana?
-ga jadi
-```
-
-Expected:
-
-- Reservasi typo masuk flow Dine In.
-- Menu favorit memberi rekomendasi sesuai jam.
-- Jam buka/lokasi dijawab lewat flow Bantuan.
-- `ga jadi` menutup percakapan dengan sopan.
-
-### Cara Menambah Intent Baru
-
-Edit `src/nlp/intentDetector.js`, tambahkan object:
-
-```js
-{
-  name: 'PROMO',
-  phrases: ['promo', 'diskon', 'voucher', 'special offer']
-}
-```
-
-Lalu route intent tersebut di `src/handlers/messageHandler.js`.
-
-### Cara Menambah Menu Rekomendasi
-
-Edit `src/features/menuRecommendation.js`, ubah array:
-
-```js
-morning: ['Coffee', 'Iced Latte', 'Fried Rice Ludo']
-```
-
-### Optional Redis / LLM
-
-Untuk sekarang session masih in-memory agar cepat dan gratis. Kalau traffic sudah besar atau bot jalan di beberapa instance, buat adapter Redis di `src/sessions/redisSessionStore.js` lalu ganti pemanggilan `src/services/session.js`.
-
-LLM seperti Gemini/Groq/Ollama sebaiknya opsional saja. Gunakan hanya untuk fallback intent yang confidence rendah, bukan untuk semua pesan, agar bot tetap cepat dan murah.
-
----
-
-## Admin Takeover Mode
-
-Jika admin takeover aktif, bot tidak akan membalas customer tersebut sampai admin menjalankan resume.
-
-Command admin:
-
-```text
-/bot pause 628xxxxxxxxxx
-/bot resume 628xxxxxxxxxx
-/bot status 628xxxxxxxxxx
-```
-
-Atur admin yang boleh menjalankan command di `.env`:
+Minimal variable yang wajib diisi:
 
 ```env
-ADMIN_JIDS=628xxxxxxxxxx@s.whatsapp.net,628yyyyyyyyyy@s.whatsapp.net
+GOOGLE_SHEET_ID=your_google_sheet_id_here
+GOOGLE_CREDENTIALS_PATH=./credentials/google-service-account.json
+
+BOT_NUMBER=628xxxxxxxxxx
+ADMIN_NUMBER=628xxxxxxxxxx
+ADMIN_JIDS=628xxxxxxxxxx@s.whatsapp.net
+
+SHEET_LEADS=Leads_Data
+SHEET_DINEIN=DineInReservations
+SHEET_EVENT=Events
 ```
 
----
+Working hours:
 
-## Jalan Terus di VPS dengan Docker
-
-Mode ini membuat bot jalan di VPS, bukan di laptop. Laptop hanya dipakai untuk upload/update code.
-
-### 1. Upload project ke VPS
-
-Dari laptop:
-
-```powershell
-scp -r "C:\Coolyeah\Research & Project\Ludo Chatbot" chatbot-ludo@82.112.227.210:~/ludo-chatbot
+```env
+BOT_WORKING_HOUR_START=10:00
+BOT_WORKING_HOUR_END=01:00
+NORMAL_LAST_ORDER_TIME=00:30
+NORMAL_AREA_CLOSE_TIME=01:00
+EVENT_CLOSING_FLEXIBLE=true
+TIMEZONE=Asia/Jakarta
 ```
 
-### 2. SSH ke VPS
+Baileys dan healthcheck:
 
-```bash
-ssh chatbot-ludo@82.112.227.210
-cd ~/ludo-chatbot
+```env
+BAILEYS_AUTH_DIR=./auth_info_baileys
+BAILEYS_RECONNECT_DELAY_MS=5000
+SUPPRESS_BAILEYS_SESSION_LOGS=true
+HEALTH_PORT=3000
+HEALTH_MAX_DISCONNECTED_MS=180000
+WATCHDOG_INTERVAL_MS=30000
 ```
 
-### 3. Install Docker di VPS
+## Menjalankan dengan Docker
+
+Ini mode yang disarankan untuk production.
+
+### 1. Install Docker di VPS
 
 ```bash
 sudo apt update
@@ -344,50 +181,399 @@ sudo systemctl enable --now docker
 sudo usermod -aG docker $USER
 ```
 
-Logout SSH lalu login lagi agar group `docker` aktif.
+Logout SSH lalu login lagi agar group Docker aktif.
 
-### 4. Siapkan file penting di VPS
+### 2. Siapkan folder runtime
 
 ```bash
 cd ~/ludo-chatbot
-cp .env.example .env
-nano .env
 mkdir -p credentials logs auth_info_baileys
 ```
 
-Pastikan service account ada di:
+Pastikan credential Google ada di:
 
 ```text
-~/ludo-chatbot/credentials/google-service-account.json
+credentials/google-service-account.json
 ```
 
-Di `.env`, pastikan:
-
-```env
-GOOGLE_CREDENTIALS_PATH=./credentials/google-service-account.json
-BOT_WORKING_HOUR_START=10:00
-BOT_WORKING_HOUR_END=01:00
-NORMAL_LAST_ORDER_TIME=00:30
-NORMAL_AREA_CLOSE_TIME=01:00
-```
-
-### 5. Jalankan bot
+### 3. Jalankan container
 
 ```bash
 docker compose up -d --build
 docker compose logs -f ludo-chatbot
 ```
 
-Saat pertama kali jalan, scan QR WhatsApp dari log. Setelah berhasil login, session WhatsApp tersimpan di folder `auth_info_baileys`, jadi tidak perlu scan ulang selama folder itu tidak dihapus.
+Saat pertama kali jalan, QR WhatsApp akan muncul di log. Scan dari WhatsApp:
 
-### 6. Command penting
+```text
+WhatsApp > Linked devices > Link a device
+```
+
+Session WhatsApp akan tersimpan di folder:
+
+```text
+auth_info_baileys/
+```
+
+Selama folder ini tidak dihapus, biasanya tidak perlu scan QR ulang.
+
+## Update Code ke Docker
+
+Perubahan file di repo tidak otomatis masuk ke container lama.
+
+Jika ada perubahan source code, `Dockerfile`, atau `docker-compose.yml`, jalankan:
+
+```bash
+cd ~/ludo-chatbot
+git pull
+docker compose down
+docker compose up -d --build
+docker compose logs -f ludo-chatbot
+```
+
+Jika hanya mengganti `.env`, biasanya cukup:
+
+```bash
+docker compose up -d
+docker compose restart ludo-chatbot
+```
+
+## Command Docker Harian
+
+```bash
+# Cek container
+docker compose ps
+
+# Lihat log realtime
+docker compose logs -f ludo-chatbot
+
+# Lihat 200 baris terakhir
+docker compose logs --tail=200 ludo-chatbot
+
+# Restart bot
+docker compose restart ludo-chatbot
+
+# Stop bot
+docker compose down
+
+# Build ulang dan jalankan
+docker compose up -d --build
+```
+
+## Healthcheck dan Watchdog
+
+Bot menyediakan endpoint internal:
+
+```text
+GET /health
+```
+
+Dockerfile juga memiliki `HEALTHCHECK`.
+
+Cek status health:
+
+```bash
+docker inspect ludo-chatbot --format='{{json .State.Health}}'
+```
+
+Cek status container:
+
+```bash
+docker inspect ludo-chatbot --format='{{json .State}}'
+```
+
+Jika koneksi WhatsApp stuck lebih dari `HEALTH_MAX_DISCONNECTED_MS`, watchdog akan exit process dengan kode `1`. Karena `docker-compose.yml` memakai:
+
+```yaml
+restart: always
+```
+
+container akan dinyalakan ulang otomatis oleh Docker.
+
+## Menjalankan Tanpa Docker dengan PM2
+
+Gunakan ini jika tidak memakai Docker.
+
+```bash
+npm install
+cp .env.example .env
+nano .env
+node index.js
+```
+
+Scan QR terlebih dahulu. Setelah berhasil:
+
+```bash
+pm2 start ecosystem.config.js
+pm2 status
+pm2 logs ludo-chatbot
+pm2 restart ludo-chatbot --update-env
+pm2 save
+pm2 startup
+```
+
+## Flow Chatbot
+
+### Main Menu
+
+Bot mengutamakan menu angka.
+
+```text
+1. Dine In Reservasi
+2. Event / Function / Gathering / Collabs
+3. Nobar / Watch Party
+4. Pilihan Menu
+5. Bantuan / Pertanyaan Lainnya
+```
+
+Pesan bebas seperti `event`, `nobar`, atau `reservasi` tidak langsung membuka form jika user belum memilih menu.
+
+### Dine In
+
+1. User pilih `1`.
+2. Bot mengirim instruksi dan template form dalam dua bubble.
+3. User isi form.
+4. Bot mengirim recap.
+5. User konfirmasi.
+6. Bot simpan ke Google Sheets dengan status `pending_admin_confirmation`.
+7. Admin menerima notifikasi.
+8. Final confirmation dilakukan admin, bukan bot.
+
+### Event / Nobar
+
+1. User pilih `2` atau `3`.
+2. Bot mengirim instruksi dan template form event/nobar.
+3. User isi form.
+4. Bot mengirim recap.
+5. User konfirmasi.
+6. Bot simpan ke Google Sheets dengan status `pending_admin_confirmation`.
+7. Admin menerima notifikasi.
+8. Detail paket, availability, durasi, dan kebutuhan khusus ditangani admin.
+
+### Reset Menu
+
+User bisa mengetik:
+
+```text
+menu
+```
+
+Bot akan reset session dan kembali ke main menu.
+
+## Admin Handover
+
+Admin handover terjadi saat:
+
+- Dine In sudah dikonfirmasi customer.
+- Event/Nobar sudah dikonfirmasi customer.
+- Bot tidak bisa membaca form.
+- Ada error teknis.
+- Customer butuh admin.
+
+Notifikasi admin dikirim ke:
+
+```env
+ADMIN_NUMBER=628xxxxxxxxxx
+```
+
+Command admin bisa diatur melalui:
+
+```env
+ADMIN_JIDS=628xxxxxxxxxx@s.whatsapp.net
+```
+
+## Troubleshooting
+
+### 1. Bot tidak reply
+
+Cek log:
+
+```bash
+docker compose logs --tail=200 ludo-chatbot
+```
+
+Cek status:
 
 ```bash
 docker compose ps
+docker inspect ludo-chatbot --format='{{json .State}}'
+```
+
+Kemungkinan:
+
+- Bot di luar jam operasional.
+- WhatsApp disconnected.
+- Google Sheets error.
+- Session user sedang admin handover.
+- Container restart loop.
+
+### 2. QR muncul terus
+
+Kemungkinan folder auth tidak tersimpan atau terhapus.
+
+Cek folder:
+
+```bash
+ls -la auth_info_baileys
+```
+
+Pastikan `docker-compose.yml` punya volume:
+
+```yaml
+- ./auth_info_baileys:/app/auth_info_baileys
+```
+
+### 3. Bad MAC / Failed to decrypt
+
+Ini biasanya berasal dari session enkripsi WhatsApp/Baileys yang berubah, misalnya setelah pindah ke WhatsApp Business atau linked device berubah.
+
+Jika bot masih connect dan pesan baru tetap masuk, biasanya ini noise dari session lama.
+
+Jika bot tidak bisa jalan normal, reset auth:
+
+```bash
+docker compose down
+rm -rf auth_info_baileys
+mkdir -p auth_info_baileys
+docker compose up -d --build
 docker compose logs -f ludo-chatbot
-docker compose restart ludo-chatbot
+```
+
+Lalu scan QR ulang.
+
+### 4. Google Sheets tidak terisi
+
+Cek:
+
+- `GOOGLE_SHEET_ID` benar.
+- File credential ada di `credentials/google-service-account.json`.
+- Google Sheet sudah di-share ke email service account.
+- Nama tab sesuai `.env`.
+
+Cek log:
+
+```bash
+docker compose logs --tail=200 ludo-chatbot
+```
+
+### 5. Container tiba-tiba mati
+
+Cek exit code dan OOM:
+
+```bash
+docker inspect ludo-chatbot --format='{{json .State}}'
+```
+
+Perhatikan field:
+
+```text
+ExitCode
+OOMKilled
+Error
+Restarting
+```
+
+Jika `OOMKilled=true`, VPS kehabisan RAM.
+
+Cek resource:
+
+```bash
+docker stats ludo-chatbot
+free -m
+df -h
+```
+
+### 6. Container unhealthy
+
+Cek health:
+
+```bash
+docker inspect ludo-chatbot --format='{{json .State.Health}}'
+```
+
+Jika unhealthy karena WA disconnected terlalu lama, watchdog akan memaksa process restart agar Docker menghidupkan ulang.
+
+### 7. Perubahan code tidak masuk ke container
+
+Wajib rebuild:
+
+```bash
+git pull
 docker compose down
 docker compose up -d --build
 ```
 
-Container memakai `restart: unless-stopped`, jadi bot otomatis hidup lagi setelah VPS reboot atau container crash.
+### 8. Bot masih pakai konfigurasi lama
+
+Jika mengubah `.env`, restart dengan:
+
+```bash
+docker compose up -d
+docker compose restart ludo-chatbot
+```
+
+Jika memakai PM2:
+
+```bash
+pm2 restart ludo-chatbot --update-env
+```
+
+## Production Evaluation Checklist
+
+Gunakan checklist ini sebelum go-live.
+
+### Reliability
+
+- Container auto-start setelah reboot VPS.
+- Bot reconnect setelah container restart.
+- QR tidak muncul ulang selama `auth_info_baileys` tidak dihapus.
+- Healthcheck aktif.
+- Watchdog aktif.
+- Log tidak penuh error berulang.
+
+### Flow
+
+- `halo` menampilkan main menu.
+- `event` dari session kosong tetap menampilkan main menu.
+- Pilih `1` membuka Dine In form.
+- Pilih `2` membuka Event form.
+- Pilih `3` membuka Event/Nobar form.
+- `menu` selalu reset ke main menu.
+- Bot tidak pernah mengklaim booking confirmed otomatis.
+
+### Admin
+
+- Admin menerima notifikasi Dine In.
+- Admin menerima notifikasi Event/Nobar.
+- Customer mendapat pesan menunggu admin.
+
+### Security
+
+- `.env` tidak masuk Git.
+- `credentials/` tidak masuk Git.
+- `auth_info_baileys/` tidak masuk Git.
+- Hanya admin terdaftar di `ADMIN_JIDS` yang boleh memakai command admin.
+- Service account Google hanya punya akses ke spreadsheet yang dibutuhkan.
+
+## Penetration / Security Test
+
+Gunakan `SECURITY_TEST_PLAN.md` untuk rencana pengujian keamanan dan reliability.
+
+Tes hanya boleh dilakukan pada sistem milik sendiri atau yang punya izin.
+
+Contoh area uji:
+
+- Secret leakage.
+- Input sangat panjang.
+- Spam chat cepat.
+- Google Sheets failure.
+- Admin command authorization.
+- Docker health dan restart.
+- Session/auth safety.
+
+## Catatan Penting
+
+- Jangan menjalankan dua container/process dengan auth folder WhatsApp yang sama.
+- Jangan hapus `auth_info_baileys` kecuali memang ingin scan QR ulang.
+- Jangan commit `.env`, credentials Google, atau session WhatsApp.
+- Untuk production, Docker lebih disarankan daripada menjalankan `node index.js` langsung.
