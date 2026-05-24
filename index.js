@@ -64,6 +64,7 @@ const qrcode = require('qrcode-terminal');
 const pino = require('pino');
 const { handleMessage } = require('./src/handlers/messageHandler');
 const { setBot, startReminderCron } = require('./src/services/reminder');
+const { isSettingsDashboardRequest, handleSettingsDashboard } = require('./src/admin/settingsDashboard');
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
 const AUTH_DIR = path.resolve(process.env.BAILEYS_AUTH_DIR || './auth_info_baileys');
@@ -196,8 +197,21 @@ function scheduleReconnect() {
 }
 
 function startHealthServer() {
-  const server = http.createServer((req, res) => {
-    if (req.url !== '/health') {
+  const server = http.createServer(async (req, res) => {
+    try {
+      if (isSettingsDashboardRequest(req)) {
+        await handleSettingsDashboard(req, res);
+        return;
+      }
+    } catch (err) {
+      console.error('[SettingsDashboard] Error:', err);
+      res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('Internal server error');
+      return;
+    }
+
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname !== '/health') {
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'not_found' }));
       return;

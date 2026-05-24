@@ -102,6 +102,30 @@ cancelled
 unavailable
 ```
 
+### 4. `chatbot_settings`
+
+Tab ini dipakai untuk konten yang bisa diedit admin tanpa ubah source code.
+
+```text
+setting_key | setting_value | is_active | updated_at | updated_by
+```
+
+Contoh key:
+
+```text
+greeting_message
+announcement_message
+announcement_enabled
+announcement_position
+outside_hours_message
+outside_hours_enabled
+operational_open_time
+operational_close_time
+timezone
+```
+
+Jika tab ini belum ada, dashboard settings akan mencoba membuat tab dan header otomatis saat admin menyimpan perubahan.
+
 ## Setup Google Cloud Credentials
 
 1. Buka Google Cloud Console.
@@ -140,17 +164,19 @@ GOOGLE_CREDENTIALS_PATH=./credentials/google-service-account.json
 BOT_NUMBER=628xxxxxxxxxx
 ADMIN_NUMBER=628xxxxxxxxxx
 ADMIN_JIDS=628xxxxxxxxxx@s.whatsapp.net
+ADMIN_DASHBOARD_TOKEN=ganti_dengan_token_panjang
 
 SHEET_LEADS=Leads_Data
 SHEET_DINEIN=DineInReservations
 SHEET_EVENT=Events
+SHEET_SETTINGS=chatbot_settings
 ```
 
 Working hours:
 
 ```env
 BOT_WORKING_HOUR_START=10:00
-BOT_WORKING_HOUR_END=01:00
+BOT_WORKING_HOUR_END=23:00
 NORMAL_LAST_ORDER_TIME=00:30
 NORMAL_AREA_CLOSE_TIME=01:00
 EVENT_CLOSING_FLEXIBLE=true
@@ -166,6 +192,7 @@ SUPPRESS_BAILEYS_SESSION_LOGS=true
 HEALTH_PORT=3000
 HEALTH_MAX_DISCONNECTED_MS=180000
 WATCHDOG_INTERVAL_MS=30000
+CHATBOT_SETTINGS_CACHE_TTL_MS=30000
 ```
 
 ## Menjalankan dengan Docker
@@ -289,6 +316,43 @@ restart: always
 ```
 
 container akan dinyalakan ulang otomatis oleh Docker.
+
+## Admin Settings Dashboard
+
+Bot menyediakan halaman settings sederhana untuk mengubah:
+
+- Greeting message.
+- Announcement/informasi sementara.
+- Posisi announcement sebelum/sesudah greeting.
+- Jam operasional.
+- Auto reply di luar jam operasional.
+
+Endpoint:
+
+```text
+http://127.0.0.1:3000/admin/settings?token=ADMIN_DASHBOARD_TOKEN
+```
+
+Untuk keamanan, `docker-compose.yml` hanya expose port dashboard ke localhost VPS:
+
+```yaml
+ports:
+  - "127.0.0.1:3000:3000"
+```
+
+Jika ingin akses dari laptop, gunakan SSH tunnel:
+
+```bash
+ssh -L 3000:127.0.0.1:3000 chatbot-ludo@IP_VPS
+```
+
+Lalu buka di browser laptop:
+
+```text
+http://127.0.0.1:3000/admin/settings?token=ISI_TOKEN_DARI_ENV
+```
+
+Jangan expose dashboard langsung ke publik tanpa reverse proxy, HTTPS, dan autentikasi yang lebih kuat.
 
 ## Menjalankan Tanpa Docker dengan PM2
 

@@ -1,8 +1,8 @@
-function getOperatingHoursConfig() {
+function getOperatingHoursConfig(settings = {}) {
   return {
-    timezone: process.env.TIMEZONE || 'Asia/Jakarta',
-    botWorkingHourStart: process.env.BOT_WORKING_HOUR_START || '10:00',
-    botWorkingHourEnd: process.env.BOT_WORKING_HOUR_END || '01:00',
+    timezone: settings.timezone || process.env.TIMEZONE || 'Asia/Jakarta',
+    botWorkingHourStart: settings.operationalOpenTime || process.env.BOT_WORKING_HOUR_START || '10:00',
+    botWorkingHourEnd: settings.operationalCloseTime || process.env.BOT_WORKING_HOUR_END || '23:00',
     normalLastOrderTime: process.env.NORMAL_LAST_ORDER_TIME || '00:30',
     normalAreaCloseTime: process.env.NORMAL_AREA_CLOSE_TIME || '01:00',
     eventClosingFlexible: parseBoolean(process.env.EVENT_CLOSING_FLEXIBLE, true),
@@ -20,8 +20,8 @@ function buildNormalClosingInfo() {
 Last order: ${formatDisplayTime(config.normalLastOrderTime)}`;
 }
 
-function isWithinBotWorkingHours(date = new Date()) {
-  const config = getOperatingHoursConfig();
+function isWithinBotWorkingHours(date = new Date(), settings = {}) {
+  const config = getOperatingHoursConfig(settings);
   const nowMinutes = getMinutesInTimezone(date, config.timezone);
   const start = parseTimeToMinutes(config.botWorkingHourStart);
   const end = parseTimeToMinutes(config.botWorkingHourEnd);

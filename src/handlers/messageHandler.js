@@ -13,7 +13,9 @@ const {
   resetSession,
   setAdminTakeover,
 } = require('../services/session');
-const { isWithinBotWorkingHours, buildOutsideWorkingHoursMessage } = require('../utils/operatingHours');
+const { isWithinBotWorkingHours } = require('../utils/operatingHours');
+const { getChatbotSettings } = require('../services/chatbotSettingsService');
+const { getOutsideHoursMessage } = require('../bot/greetingBuilder');
 const { extractCustomerKey, isAdminJid } = require('../utils/jid');
 const { isAdminCommand, handleAdminCommand } = require('../admin/adminCommands');
 const { sendMainMenu } = require('../bot/mainMenu');
@@ -50,8 +52,14 @@ async function handleMessage(sock, msg) {
       return;
     }
 
-    if (!isWithinBotWorkingHours()) {
-      await sock.sendMessage(jid, { text: buildOutsideWorkingHoursMessage() });
+    const chatbotSettings = await getChatbotSettings();
+    if (chatbotSettings.outsideHoursEnabled && !isWithinBotWorkingHours(new Date(), chatbotSettings)) {
+      await sock.sendMessage(jid, { text: await getOutsideHoursMessage() });
+      await saveOrUpdateLead({
+        phone: customer,
+        flow: 'OUTSIDE_HOURS',
+        status: 'OUTSIDE_OPERATIONAL_HOURS',
+      }).catch(() => {});
       return;
     }
 

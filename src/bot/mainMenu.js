@@ -1,5 +1,5 @@
-const MESSAGES = require('../config/messages');
 const { createSession, SESSION_STATUS } = require('../services/session');
+const { buildGreetingMessage } = require('./greetingBuilder');
 
 async function sendMainMenu(sock, jid, customerKey) {
   createSession(customerKey, {
@@ -8,7 +8,7 @@ async function sendMainMenu(sock, jid, customerKey) {
     currentFlow: 'main_menu',
     lastStep: 'waiting_menu_selection',
   });
-  await sock.sendMessage(jid, { text: MESSAGES.GREETING });
+  await sock.sendMessage(jid, { text: await buildGreetingMessage() });
 }
 
 module.exports = { sendMainMenu };

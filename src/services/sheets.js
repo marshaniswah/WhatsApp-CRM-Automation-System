@@ -27,6 +27,7 @@ const TAB = {
   LEADS: process.env.SHEET_LEADS || 'Leads_Data',
   DINEIN: process.env.SHEET_DINEIN || 'DineInReservations',
   EVENT: process.env.SHEET_EVENT || 'Events',
+  SETTINGS: process.env.SHEET_SETTINGS || 'chatbot_settings',
 };
 
 // =============================================
@@ -78,6 +79,33 @@ async function appendRow(tabName, row) {
     valueInputOption: 'USER_ENTERED',
     requestBody: { values: [row] },
   });
+}
+
+async function ensureTabExists(tabName, headers = []) {
+  const sheets = await getClient();
+  const spreadsheet = await sheets.spreadsheets.get({ spreadsheetId: SHEET_ID });
+  const exists = (spreadsheet.data.sheets || [])
+    .some(sheet => sheet.properties?.title === tabName);
+
+  if (!exists) {
+    await sheets.spreadsheets.batchUpdate({
+      spreadsheetId: SHEET_ID,
+      requestBody: {
+        requests: [
+          {
+            addSheet: {
+              properties: { title: tabName },
+            },
+          },
+        ],
+      },
+    });
+  }
+
+  if (headers.length > 0) {
+    const rows = await getRows(tabName).catch(() => []);
+    if (rows.length === 0) await appendRow(tabName, headers);
+  }
 }
 
 /**
@@ -450,6 +478,37 @@ function createReservationId() {
   return `DIN-${Date.now()}-${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
 }
 
+// =============================================
+// CHATBOT SETTINGS
+// =============================================
+
+async function getChatbotSettingsRows() {
+  return getRows(TAB.SETTINGS);
+}
+
+async function updateChatbotSettingRow(settingKey, settingValue, isActive = true, updatedBy = 'admin_dashboard') {
+  await ensureTabExists(TAB.SETTINGS, ['setting_key', 'setting_value', 'is_active', 'updated_at', 'updated_by']);
+  const rows = await getRows(TAB.SETTINGS);
+  const now = nowString();
+  const key = String(settingKey || '').trim();
+  const row = [
+    key,
+    String(settingValue ?? ''),
+    isActive ? 'TRUE' : 'FALSE',
+    now,
+    updatedBy,
+  ];
+
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0] || '').trim() === key) {
+      await updateRow(TAB.SETTINGS, i + 1, row);
+      return;
+    }
+  }
+
+  await appendRow(TAB.SETTINGS, row);
+}
+
 module.exports = {
   saveOrUpdateLead,
   updateLeadStatus,
@@ -464,4 +523,6 @@ module.exports = {
   markReminderSent,
   saveEventBooking,
   checkEventAvailability,
+  getChatbotSettingsRows,
+  updateChatbotSettingRow,
 };

@@ -3,8 +3,8 @@
  * Flow 1: Greeting & Main Menu
  */
 
-const MESSAGES = require('../config/messages');
 const { createSession, SESSION_STATUS } = require('../services/session');
+const { buildGreetingMessage } = require('../bot/greetingBuilder');
 
 /**
  * Kirim pesan greeting + main menu
@@ -16,7 +16,7 @@ async function handleGreeting(sock, jid, phone) {
     currentFlow: 'main_menu',
     lastStep: 'waiting_menu_selection',
   });
-  await sock.sendMessage(jid, { text: MESSAGES.GREETING });
+  await sock.sendMessage(jid, { text: await buildGreetingMessage() });
 }
 
 module.exports = { handleGreeting };
