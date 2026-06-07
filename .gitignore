@@ -1,9 +1,44 @@
-# Ludo Chatbot — .gitignore
+# ===========================================
+# WhatsApp Business Assistant — .gitignore
+# ===========================================
+
+# --- Dependencies ---
 node_modules/
-auth_info_baileys/
-credentials/
+
+# --- Environment (NEVER commit secrets) ---
 .env
+.env.local
+.env.production
+.env.staging
+
+# --- WhatsApp Session (auto-generated, contains auth keys) ---
+auth_info_baileys/
+
+# --- Google Credentials (NEVER commit private keys) ---
+credentials/
+!credentials/*.example.json
+
+# --- Logs ---
 logs/
 *.log
-*service-account*.json*
+
+# --- Catch-all patterns for common secret file names ---
+*service-account*.json
+*.pem
 *.key
+*.p12
+
+# --- Runtime artifacts ---
+.cache/
+tmp/
+
+# --- OS artifacts ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo

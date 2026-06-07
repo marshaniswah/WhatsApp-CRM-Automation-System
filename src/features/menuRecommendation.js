@@ -1,9 +1,9 @@
-const MENU_LINK = process.env.MENU_LINK || 'https://drive.google.com/file/d/1sEa2XpUefGzZRSlp5V7aYhffnxly1ZDx/view?usp=sharing';
+const MENU_LINK = process.env.MENU_LINK || 'https://your-menu-link-here.com';
 
 const RECOMMENDATIONS = {
-  morning: ['Coffee', 'Iced Latte', 'Fried Rice Ludo', 'Chicken Cordon Bleu'],
-  afternoon: ['Pizza', 'Fresh Juice', 'Full Court Platter', 'Coffee'],
-  evening: ['Queensland Sirloin Steak', 'Ludo Mixed Grilled', 'Pizza', 'Mocktail'],
+  morning: ['Coffee', 'Iced Latte', 'Fried Rice', 'Eggs Benedict'],
+  afternoon: ['Pizza', 'Fresh Juice', 'Sharing Platter', 'Iced Coffee'],
+  evening: ['Grilled Sirloin Steak', 'Mixed Grill', 'Pizza', 'Mocktail'],
 };
 
 function getTimeBucket(date = new Date()) {

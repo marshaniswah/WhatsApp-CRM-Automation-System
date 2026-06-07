@@ -1,7 +1,7 @@
 /**
  * sheets.js
- * Google Sheets API integration
- * Handles: save lead, save booking, check availability, update status
+ * Google Sheets API integration.
+ * Handles: save lead, save booking, check availability, update booking status.
  */
 
 require('dotenv').config();
@@ -12,7 +12,7 @@ const SHEET_ID = process.env.GOOGLE_SHEET_ID;
 const CREDENTIALS_PATH = path.resolve(process.env.GOOGLE_CREDENTIALS_PATH || './credentials/google-service-account.json');
 const MAX_CAPACITY = parseInt(process.env.MAX_CAPACITY_PER_SLOT) || 40;
 const DEFAULT_SEATS = Array.from({ length: 30 }, (_, index) => String(index + 1));
-const SEAT_LIST = (process.env.LUDO_SEATS || '')
+const SEAT_LIST = (process.env.VENUE_SEATS || '')
   .split(',')
   .map(seat => seat.trim())
   .filter(Boolean);
@@ -53,11 +53,11 @@ async function getClient() {
 // =============================================
 
 function nowString() {
-  return new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' });
+  return new Date().toLocaleString('en-US', { timeZone: process.env.TIMEZONE || 'Asia/Jakarta' });
 }
 
 /**
- * Ambil semua rows dari sebuah tab
+ * Fetch all rows from a given sheet tab.
  */
 async function getRows(tabName) {
   const sheets = await getClient();
@@ -69,7 +69,7 @@ async function getRows(tabName) {
 }
 
 /**
- * Append baris baru ke tab
+ * Append a new row to a tab.
  */
 async function appendRow(tabName, row) {
   const sheets = await getClient();
@@ -109,7 +109,7 @@ async function ensureTabExists(tabName, headers = []) {
 }
 
 /**
- * Update baris tertentu (berdasarkan nomor baris, 1-indexed)
+ * Update a specific row (1-indexed row number).
  */
 async function updateRow(tabName, rowIndex, row) {
   const sheets = await getClient();
@@ -136,8 +136,8 @@ function normalizeSeat(seat) {
 // =============================================
 
 /**
- * Cek apakah nomor sudah ada di Leads_Data
- * Return: { rowIndex, row } atau null
+ * Find a lead by phone number.
+ * Returns: { rowIndex, row } or null.
  */
 async function findLeadByPhone(phone) {
   const rows = await getRows(TAB.LEADS);
@@ -150,8 +150,8 @@ async function findLeadByPhone(phone) {
 }
 
 /**
- * Simpan atau update lead ke Leads_Data
- * Kolom: Tanggal | Nama | No HP | Source | Flow | Status | Revenue | Notes
+ * Save or update a lead in Leads_Data.
+ * Columns: Date | Name | Phone | Source | Flow | Status | Revenue | Notes
  */
 async function saveOrUpdateLead({ phone, nama, flow, status = 'NEW', notes = '' }) {
   const existing = await findLeadByPhone(phone);
@@ -180,7 +180,7 @@ async function saveOrUpdateLead({ phone, nama, flow, status = 'NEW', notes = '' 
 }
 
 /**
- * Update status lead berdasarkan nomor HP
+ * Update a lead's status by phone number.
  */
 async function updateLeadStatus(phone, status) {
   const existing = await findLeadByPhone(phone);
@@ -195,9 +195,9 @@ async function updateLeadStatus(phone, status) {
 // =============================================
 
 /**
- * Cek ketersediaan slot dine-in
- * Logic: hitung total pax yang sudah booking untuk tanggal+jam yang sama
- * Jika total + pax_baru > MAX_CAPACITY → tidak tersedia
+ * Check dine-in slot availability.
+ * Logic: count total pax already booked for the same date+time.
+ * If total + new_pax > MAX_CAPACITY → unavailable.
  */
 async function checkDineInAvailability(tanggal, jam, paxBaru) {
   const rows = await getRows(TAB.DINEIN);
@@ -277,9 +277,9 @@ async function getAvailableTimesForSeat(tanggal, nomorKursi, pax, limit = 5) {
 }
 
 /**
- * Simpan request dine-in.
- * Kolom: reservation_id | created_at | customer_jid | tanggal | jam | jumlah_orang |
- * nama | kursi | request | status | admin_notes
+ * Save a dine-in booking request.
+ * Columns: reservation_id | created_at | customer_jid | date | time | guests |
+ * name | seat | request | status | admin_notes
  */
 async function saveDineInBooking(data) {
   const row = [
@@ -323,8 +323,8 @@ async function findDuplicateDineInBooking(phone, tanggal, jam, nama = '') {
 }
 
 /**
- * Ambil semua booking dine-in yang belum dikirim reminder
- * dan waktunya H-3 jam dari sekarang
+ * Fetch all dine-in bookings with a pending reminder
+ * that are scheduled within the next 3 hours.
  */
 async function getPendingDineInReminders() {
   const rows = await getRows(TAB.DINEIN);
@@ -339,7 +339,7 @@ async function getPendingDineInReminders() {
     if (reminderSent === 'YES' || status === 'CANCELLED') continue;
 
     try {
-      // Parse tanggal & jam dari sheet (format: DD/MM, HH.mm)
+      // Parse date & time from sheet (format: DD/MM, HH.mm)
       const [day, month] = (row[0] || '').split('/');
       const [hour, minute] = (row[1] || '').split('.');
       const year = now.getFullYear();
@@ -348,7 +348,7 @@ async function getPendingDineInReminders() {
       const diffMs = bookingTime - now;
       const diffHours = diffMs / (1000 * 60 * 60);
 
-      // Kirim reminder jika H-3 jam (±15 menit tolerance)
+      // Send reminder if within H-3 hours (±15 min tolerance)
       if (diffHours > 2.75 && diffHours <= 3.25) {
         results.push({
           rowIndex: i + 1,
@@ -363,7 +363,7 @@ async function getPendingDineInReminders() {
         });
       }
     } catch (e) {
-      // Skip baris yang gagal di-parse
+      // Skip rows that fail to parse
     }
   }
 
@@ -371,7 +371,7 @@ async function getPendingDineInReminders() {
 }
 
 /**
- * Mark reminder sebagai sudah dikirim
+ * Mark a reminder as sent.
  */
 async function markReminderSent(rowIndex) {
   const rows = await getRows(TAB.DINEIN);
@@ -385,10 +385,10 @@ async function markReminderSent(rowIndex) {
 // =============================================
 
 /**
- * Simpan request event.
- * Kolom: event_id | created_at | customer_jid | tanggal_acara | jam_mulai | durasi_acara |
- * jumlah_orang | nama_pic | nomor_whatsapp | kategori_acara | area_tempat |
- * nobar_match | request_khusus | status | admin_notes
+ * Save an event booking request.
+ * Columns: event_id | created_at | customer_jid | event_date | start_time | duration |
+ * guests | name_pic | whatsapp | event_category | area_venue |
+ * match | special_request | status | admin_notes
  */
 async function saveEventBooking(data) {
   const row = [

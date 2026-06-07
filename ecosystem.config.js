@@ -1,13 +1,13 @@
 /**
  * ecosystem.config.js
  * PM2 process manager configuration
- * Jalankan: pm2 start ecosystem.config.js
+ * Usage: pm2 start ecosystem.config.js
  */
 
 module.exports = {
   apps: [
     {
-      name: 'ludo-chatbot',
+      name: 'whatsapp-bot',
       script: 'index.js',
       instances: 1,
       exec_mode: 'fork',

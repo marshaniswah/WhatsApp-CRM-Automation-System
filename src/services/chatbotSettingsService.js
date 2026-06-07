@@ -3,27 +3,29 @@ const {
   updateChatbotSettingRow,
 } = require('./sheets');
 
-const DEFAULT_GREETING_MESSAGE = `Halo kak 👋
+const BUSINESS_NAME = process.env.BUSINESS_NAME || 'Your Business';
 
-Selamat datang di Ludo Sports Kitchen & Coffee 🍽️
+const DEFAULT_GREETING_MESSAGE = `Hello! 👋
 
-Ada yang bisa kami bantu hari ini? 😊
+Welcome to *${BUSINESS_NAME}* 🍽️
 
-1. Dine In Reservasi
-2. Event / Function / Gathering / Collabs
-3. Nobar / Watch Party
-4. Pilihan Menu
-5. Bantuan / Pertanyaan Lainnya
+How can we help you today? 😊
 
-Silakan balas dengan angka pilihan ya kak 🙌`;
+1. Dine-In Reservation
+2. Event / Function / Gathering / Collaboration
+3. Watch Party
+4. Menu Options
+5. Help / Other Questions
 
-const DEFAULT_OUTSIDE_HOURS_MESSAGE = `Halo kak 😊
-Terima kasih telah menghubungi Ludo Sports Kitchen & Coffee.
+Please reply with your menu choice 🙌`;
 
-Saat ini kami sedang di luar jam operasional.
-Jam operasional: 10.00 - 23.00 WIB
+const DEFAULT_OUTSIDE_HOURS_MESSAGE = `Hello! 😊
+Thank you for reaching out to ${BUSINESS_NAME}.
 
-Pesan kakaknya akan kami respon sesegera mungkin pada jam operasional 🙏🏻`;
+We are currently outside of our operating hours.
+Operating hours: 10:00 - 23:00
+
+We will respond to your message as soon as we're back online 🙏`;
 
 const DEFAULT_SETTINGS = {
   greeting_message: DEFAULT_GREETING_MESSAGE,
@@ -61,7 +63,7 @@ async function getChatbotSettings({ forceRefresh = false } = {}) {
     cacheLoadedAt = Date.now();
     return cache;
   } catch (err) {
-    console.error('[Settings] Gagal load chatbot_settings, pakai fallback:', err.message);
+    console.error('[Settings] Failed to load chatbot_settings, using defaults:', err.message);
     cache = normalizeSettings({ ...DEFAULT_SETTINGS });
     cacheLoadedAt = Date.now();
     return cache;

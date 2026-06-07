@@ -1,76 +1,76 @@
 /**
  * keywords.js
- * Map keyword untuk flow detection dan auto-response Bantuan.
+ * Keyword map for flow detection and Bantuan auto-responses.
+ * Location and business details are driven by environment variables.
  */
 
 const { buildNormalClosingInfo } = require('../utils/operatingHours');
 
+const BUSINESS_NAME = process.env.BUSINESS_NAME || 'Your Business';
+const BUSINESS_ADDRESS = process.env.BUSINESS_ADDRESS || '[Your Business Address]';
+const GOOGLE_MAPS_LINK = process.env.GOOGLE_MAPS_LINK || '#';
+
 const FLOW_KEYWORDS = {
   DINE_IN: [
-    'reservasi', 'booking', 'book', 'pesan', 'meja', 'tempat',
-    'dine in', 'makan', 'dinner', 'lunch', 'malam', 'siang',
-    'duduk', 'tempat duduk', 'mau datang', 'mau kesini',
+    'reservation', 'reservasi', 'booking', 'book', 'order', 'table',
+    'seat', 'dine in', 'eat', 'dinner', 'lunch', 'night out',
+    'coming over', 'visiting', 'meja', 'tempat', 'makan',
   ],
   EVENT: [
-    'event', 'evnt', 'acara', 'acar', 'function', 'fuction',
-    'gathering', 'gath', 'collab', 'collabs', 'kolaborasi',
-    'kerjasama', 'private event', 'privat event', 'birthday',
-    'ulang tahun', 'ultah', 'corporate', 'meeting', 'komunitas',
-    'komunitas event', 'booking event', 'reservasi event',
-    'sewa tempat', 'pakai tempat', 'mau bikin acara', 'rapat',
-    'anniversary', 'launching',
+    'event', 'function', 'gathering', 'collab', 'collaboration',
+    'private event', 'birthday', 'anniversary', 'corporate',
+    'meeting', 'community', 'venue hire', 'launch', 'launching',
+    'acara', 'ultah', 'ulang tahun', 'rapat', 'kerjasama',
   ],
   NOBAR: [
-    'nobar', 'nonton', 'nonton bareng', 'match', 'pertandingan',
-    'bola', 'sepak bola', 'liga', 'champions', 'worldcup',
-    'world cup', 'euro', 'piala',
+    'watch party', 'nobar', 'nonton', 'match', 'game',
+    'football', 'soccer', 'league', 'champions', 'world cup',
+    'euro', 'cup', 'bola', 'pertandingan',
   ],
   MENU: [
-    'menu', 'makanan', 'minuman', 'food', 'drink', 'makan apa',
-    'harga', 'price', 'daftar menu', 'minum', 'steak', 'coffee',
-    'kopi', 'es', 'jus',
+    'menu', 'food', 'drink', 'beverage', 'price', 'what to eat',
+    'makanan', 'minuman', 'harga', 'daftar menu', 'steak', 'coffee', 'kopi',
   ],
   BANTUAN: [
-    'bantuan', 'admin', 'cs', 'customer service', 'help',
-    'operator', 'manual', 'pertanyaan lain', 'tanya',
+    'help', 'admin', 'cs', 'customer service', 'operator',
+    'question', 'bantuan', 'tanya', 'pertanyaan',
   ],
 };
 
 const HELP_KEYWORDS = {
   JAM_BUKA: {
-    triggers: ['jam', 'buka', 'tutup', 'operasional', 'hour', 'open', 'close', 'berapa jam'],
-    response: `Jam operasional Ludo Sports Kitchen & Coffee:
+    triggers: ['hours', 'open', 'close', 'jam', 'buka', 'tutup', 'operasional', 'when'],
+    response: `Operating hours for ${BUSINESS_NAME}:
 
 ${buildNormalClosingInfo()}
 
-Untuk event, jam selesai bisa menyesuaikan kebutuhan acara dan akan dikonfirmasi kembali oleh tim kami ya kak.
+For events, the end time can be flexible based on your event needs and will be confirmed by our team.
 
-Ada yang bisa kami bantu lagi kak?`,
+Is there anything else we can help you with?`,
   },
   LOKASI: {
-    triggers: ['lokasi', 'alamat', 'dimana', 'maps', 'google maps', 'tempat', 'where', 'address'],
-    response: `Ludo Sports Kitchen & Coffee ada di:
+    triggers: ['location', 'address', 'where', 'maps', 'google maps', 'lokasi', 'alamat', 'dimana'],
+    response: `${BUSINESS_NAME} is located at:
 
-Kiara Artha Park Bandung
-Jl. Kiara Artha No.C23 Blok F&B 4, Kav C21, Kebonwaru, Kec. Batununggal, Kota Bandung, Jawa Barat 40272
+${BUSINESS_ADDRESS}
 
-Cek Google Maps di sini ya kak:
-https://maps.app.goo.gl/XPw5TJcTKQC7Mef78
+Check us out on Google Maps:
+${GOOGLE_MAPS_LINK}
 
-Ada yang bisa kami bantu lagi?`,
+Is there anything else we can help you with?`,
   },
   WIFI: {
-    triggers: ['wifi', 'wi-fi', 'internet', 'password wifi'],
-    response: `Ludo punya WiFi gratis untuk pelanggan ya kak.
-Password bisa ditanyakan ke staff kami saat datang.
+    triggers: ['wifi', 'wi-fi', 'internet', 'wifi password'],
+    response: `We offer free WiFi for our customers.
+Ask our staff for the password when you arrive.
 
-Ada yang lain yang bisa kami bantu?`,
+Is there anything else we can help you with?`,
   },
   PARKIR: {
-    triggers: ['parkir', 'parking', 'parker'],
-    response: `Ludo memiliki area parkir yang tersedia kak.
+    triggers: ['parking', 'park', 'parkir'],
+    response: `We have a parking area available for our guests.
 
-Ada yang lain yang bisa kami bantu?`,
+Is there anything else we can help you with?`,
   },
 };
 
@@ -85,21 +85,26 @@ const MAIN_MENU_CHOICES = {
 const RESET_KEYWORDS = ['menu', 'mulai', 'start', 'batal', 'cancel', 'kembali', 'back', 'halo', 'hi', 'hai', 'hello'];
 
 const CLOSING_KEYWORDS = [
+  'no',
+  'nope',
   'tidak',
   'nggak',
   'enggak',
   'ga dulu',
   'gak dulu',
-  'tidak terima kasih',
+  'no thank you',
+  'no thanks',
   'thanks',
   'thank you',
   'terima kasih',
   'makasih',
-  'cukup',
+  'done',
   'sudah',
+  'cukup',
+  'cancel',
+  'batal',
   'ga jadi',
   'gak jadi',
-  'batal aja',
 ];
 
 module.exports = { FLOW_KEYWORDS, HELP_KEYWORDS, MAIN_MENU_CHOICES, RESET_KEYWORDS, CLOSING_KEYWORDS };

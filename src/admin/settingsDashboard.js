@@ -1,18 +1,51 @@
-const { getChatbotSettings, updateChatbotSettings } = require('../services/chatbotSettingsService');
+const crypto = require('crypto');
+const {
+  getChatbotSettings,
+  updateChatbotSetting,
+  updateChatbotSettings,
+} = require('../services/chatbotSettingsService');
+
+const SESSION_TTL_MS = parseInt(process.env.ADMIN_DASHBOARD_SESSION_TTL_MS, 10) || 12 * 60 * 60 * 1000;
+const sessions = new Map();
 
 function isSettingsDashboardRequest(req) {
-  return req.url.startsWith('/admin/settings');
+  const path = getPathname(req);
+  return ['/admin/settings', '/admin/login', '/admin/logout', '/admin/forgot-password'].some(prefix => path.startsWith(prefix));
 }
 
 async function handleSettingsDashboard(req, res) {
+  const path = getPathname(req);
+
+  if (path === '/admin/login') {
+    await handleLogin(req, res);
+    return;
+  }
+
+  if (path === '/admin/logout') {
+    handleLogout(req, res);
+    return;
+  }
+
+  if (path === '/admin/forgot-password') {
+    await handlePasswordReset(req, res);
+    return;
+  }
+
+  const legacyToken = getTokenFromRequest(req);
+  if (legacyToken && isLegacyTokenValid(req)) {
+    createLoginSession(res, getAdminUsername());
+    redirect(res, '/admin/settings');
+    return;
+  }
+
   if (!isAuthorized(req)) {
-    sendText(res, 401, 'Unauthorized. Set ADMIN_DASHBOARD_TOKEN and access with ?token=...');
+    redirect(res, '/admin/login');
     return;
   }
 
   if (req.method === 'GET') {
     const settings = await getChatbotSettings({ forceRefresh: true });
-    sendHtml(res, renderSettingsPage(settings, getTokenFromRequest(req), hasSavedFlag(req)));
+    sendHtml(res, renderSettingsPage(settings, hasSavedFlag(req)));
     return;
   }
 
@@ -33,22 +66,148 @@ async function handleSettingsDashboard(req, res) {
       { key: 'timezone', value: form.get('timezone') || 'Asia/Jakarta', isActive: true },
     ], updatedBy);
 
-    res.writeHead(303, { location: `/admin/settings?token=${encodeURIComponent(getTokenFromRequest(req))}&saved=1` });
-    res.end();
+    redirect(res, '/admin/settings?saved=1');
     return;
   }
 
   sendText(res, 405, 'Method not allowed');
 }
 
+async function handleLogin(req, res) {
+  if (req.method === 'GET') {
+    if (isAuthorized(req)) {
+      redirect(res, '/admin/settings');
+      return;
+    }
+    sendHtml(res, renderLoginPage({ error: hasErrorFlag(req), saved: hasSavedFlag(req) }));
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    sendText(res, 405, 'Method not allowed');
+    return;
+  }
+
+  const body = await readBody(req);
+  const form = new URLSearchParams(body);
+  const username = String(form.get('username') || '').trim();
+  const password = String(form.get('password') || '');
+
+  if (username !== getAdminUsername() || !(await verifyAdminPassword(password))) {
+    redirect(res, '/admin/login?error=1');
+    return;
+  }
+
+  createLoginSession(res, username);
+  redirect(res, '/admin/settings');
+}
+
+function handleLogout(req, res) {
+  const sessionId = getCookie(req, 'wa_bot_admin_session');
+  if (sessionId) sessions.delete(sessionId);
+  clearSessionCookie(res);
+  redirect(res, '/admin/login');
+}
+
+async function handlePasswordReset(req, res) {
+  if (req.method === 'GET') {
+    sendHtml(res, renderPasswordResetPage({ error: getErrorCode(req), saved: hasSavedFlag(req) }));
+    return;
+  }
+
+  if (req.method !== 'POST') {
+    sendText(res, 405, 'Method not allowed');
+    return;
+  }
+
+  const body = await readBody(req);
+  const form = new URLSearchParams(body);
+  const username = String(form.get('username') || '').trim();
+  const oldPassword = String(form.get('old_password') || '');
+  const newPassword = String(form.get('new_password') || '');
+  const confirmPassword = String(form.get('confirm_password') || '');
+
+  if (username !== getAdminUsername() || !(await verifyAdminPassword(oldPassword))) {
+    redirect(res, '/admin/forgot-password?error=old_password');
+    return;
+  }
+
+  if (newPassword.length < 8) {
+    redirect(res, '/admin/forgot-password?error=short');
+    return;
+  }
+
+  if (newPassword !== confirmPassword) {
+    redirect(res, '/admin/forgot-password?error=mismatch');
+    return;
+  }
+
+  await updateChatbotSetting('admin_password_hash', hashPassword(newPassword), true, username);
+  redirect(res, '/admin/login?saved=1');
+}
+
 function isAuthorized(req) {
+  cleanupExpiredSessions();
+
+  const sessionId = getCookie(req, 'wa_bot_admin_session');
+  if (!sessionId) return false;
+
+  const session = sessions.get(sessionId);
+  if (!session) return false;
+
+  if (Date.now() - session.createdAt > SESSION_TTL_MS) {
+    sessions.delete(sessionId);
+    return false;
+  }
+
+  session.lastSeenAt = Date.now();
+  return true;
+}
+
+function isLegacyTokenValid(req) {
   const expected = process.env.ADMIN_DASHBOARD_TOKEN;
   if (!expected) return false;
 
   const token = getTokenFromRequest(req);
   const authHeader = req.headers.authorization || '';
   const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-  return token === expected || bearer === expected;
+  return safeEqual(token, expected) || safeEqual(bearer, expected);
+}
+
+async function verifyAdminPassword(password) {
+  const settings = await getChatbotSettings({ forceRefresh: true });
+  const storedHash = String((settings.raw && settings.raw.admin_password_hash) || '').trim();
+
+  if (storedHash) {
+    return verifyPasswordHash(password, storedHash);
+  }
+
+  const envPassword = process.env.ADMIN_DASHBOARD_PASSWORD || process.env.ADMIN_DASHBOARD_TOKEN || '';
+  return Boolean(envPassword) && safeEqual(password, envPassword);
+}
+
+function getAdminUsername() {
+  return process.env.ADMIN_DASHBOARD_USERNAME || 'admin';
+}
+
+function createLoginSession(res, username) {
+  cleanupExpiredSessions();
+
+  const sessionId = crypto.randomBytes(32).toString('hex');
+  sessions.set(sessionId, {
+    username,
+    createdAt: Date.now(),
+    lastSeenAt: Date.now(),
+  });
+
+  setSessionCookie(res, sessionId);
+}
+
+function cleanupExpiredSessions() {
+  const now = Date.now();
+  for (const [sessionId, session] of sessions.entries()) {
+    if (now - session.createdAt > SESSION_TTL_MS) sessions.delete(sessionId);
+  }
 }
 
 function getTokenFromRequest(req) {
@@ -56,14 +215,14 @@ function getTokenFromRequest(req) {
   return url.searchParams.get('token') || '';
 }
 
-function renderSettingsPage(settings, token, saved = false) {
+function renderSettingsPage(settings, saved = false) {
   const preview = buildPreview(settings);
   return `<!doctype html>
 <html lang="id">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ludo Chatbot Settings</title>
+  <title>Bot Admin Settings</title>
   <style>
     :root { color-scheme: light; font-family: Arial, sans-serif; }
     body { margin: 0; background: #f6f7f9; color: #1f2937; }
@@ -81,16 +240,27 @@ function renderSettingsPage(settings, token, saved = false) {
     .check input { width: auto; }
     .preview { white-space: pre-wrap; background: #111827; color: #f9fafb; border-radius: 8px; padding: 14px; min-height: 120px; }
     button { border: 0; border-radius: 6px; padding: 12px 16px; background: #0f766e; color: white; font-weight: 700; cursor: pointer; }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
+    .nav { display: flex; gap: 8px; flex-wrap: wrap; }
+    .link-button { display: inline-block; border-radius: 6px; padding: 10px 12px; background: #e5e7eb; color: #111827; text-decoration: none; font-weight: 700; }
     .saved { background: #dcfce7; color: #166534; border: 1px solid #86efac; border-radius: 6px; padding: 10px; }
     @media (max-width: 720px) { .row { grid-template-columns: 1fr; } main { padding: 14px; } }
   </style>
 </head>
 <body>
   <main>
-    <h1>Ludo Chatbot Settings</h1>
-    <p>Edit greeting, announcement, dan jam operasional chatbot.</p>
-    ${saved ? '<div class="saved">Settings berhasil disimpan.</div>' : ''}
-    <form method="post" action="/admin/settings?token=${escapeAttr(token)}">
+    <div class="topbar">
+      <div>
+        <h1>Bot Admin Settings</h1>
+        <p>Edit the greeting, announcement, and operating hours for your chatbot.</p>
+      </div>
+      <div class="nav">
+        <a class="link-button" href="/admin/forgot-password">Reset Password</a>
+        <a class="link-button" href="/admin/logout">Logout</a>
+      </div>
+    </div>
+    ${saved ? '<div class="saved">Settings saved successfully.</div>' : ''}
+    <form method="post" action="/admin/settings">
       <input type="hidden" name="updated_by" value="admin_dashboard">
 
       <section>
@@ -101,13 +271,13 @@ function renderSettingsPage(settings, token, saved = false) {
 
       <section>
         <h2>B. Announcement</h2>
-        <label class="check"><input type="checkbox" name="announcement_enabled" ${settings.announcementEnabled ? 'checked' : ''}> Aktifkan announcement</label>
+        <label class="check"><input type="checkbox" name="announcement_enabled" ${settings.announcementEnabled ? 'checked' : ''}> Enable announcement</label>
         <label for="announcement_message">Announcement text</label>
         <textarea id="announcement_message" name="announcement_message">${escapeHtml(settings.announcementMessage)}</textarea>
-        <label for="announcement_position">Posisi announcement</label>
+        <label for="announcement_position">Announcement position</label>
         <select id="announcement_position" name="announcement_position">
-          <option value="before" ${settings.announcementPosition === 'before' ? 'selected' : ''}>Sebelum greeting</option>
-          <option value="after" ${settings.announcementPosition === 'after' ? 'selected' : ''}>Sesudah greeting</option>
+          <option value="before" ${settings.announcementPosition === 'before' ? 'selected' : ''}>Before greeting</option>
+          <option value="after" ${settings.announcementPosition === 'after' ? 'selected' : ''}>After greeting</option>
         </select>
       </section>
 
@@ -131,7 +301,7 @@ function renderSettingsPage(settings, token, saved = false) {
             </select>
           </div>
         </div>
-        <label class="check"><input type="checkbox" name="outside_hours_enabled" ${settings.outsideHoursEnabled ? 'checked' : ''}> Aktifkan auto reply di luar jam operasional</label>
+        <label class="check"><input type="checkbox" name="outside_hours_enabled" ${settings.outsideHoursEnabled ? 'checked' : ''}> Enable outside-hours auto-reply</label>
         <label for="outside_hours_message">Outside-hours message</label>
         <textarea id="outside_hours_message" name="outside_hours_message">${escapeHtml(settings.outsideHoursMessage)}</textarea>
       </section>
@@ -148,6 +318,92 @@ function renderSettingsPage(settings, token, saved = false) {
 </html>`;
 }
 
+function renderLoginPage({ error = false, saved = false } = {}) {
+  return renderAuthPage({
+    title: 'Admin Login',
+    subtitle: 'Sign in to manage chatbot settings.',
+    action: '/admin/login',
+    button: 'Login',
+    savedMessage: saved ? 'Password changed successfully. Please log in with your new password.' : '',
+    errorMessage: error ? 'Incorrect username or password.' : '',
+    fields: `
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" value="${escapeAttr(getAdminUsername())}" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <a class="muted-link" href="/admin/forgot-password">Reset password</a>
+    `,
+  });
+}
+
+function renderPasswordResetPage({ error = '', saved = false } = {}) {
+  const messages = {
+    old_password: 'Incorrect username or old password.',
+    short: 'New password must be at least 8 characters.',
+    mismatch: 'New password confirmation does not match.',
+  };
+
+  return renderAuthPage({
+    title: 'Reset Password',
+    subtitle: 'You can only change your password after verifying your current password.',
+    action: '/admin/forgot-password',
+    button: 'Save New Password',
+    savedMessage: saved ? 'Password saved successfully.' : '',
+    errorMessage: messages[error] || '',
+    fields: `
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" value="${escapeAttr(getAdminUsername())}" autocomplete="username" required>
+      <label for="old_password">Current password</label>
+      <input id="old_password" name="old_password" type="password" autocomplete="current-password" required>
+      <label for="new_password">New password</label>
+      <input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="8" required>
+      <label for="confirm_password">Confirm new password</label>
+      <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required>
+      <a class="muted-link" href="/admin/login">Back to login</a>
+    `,
+  });
+}
+
+function renderAuthPage({ title, subtitle, action, button, fields, errorMessage = '', savedMessage = '' }) {
+  return `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${escapeHtml(title)} - Bot Admin</title>
+  <style>
+    :root { color-scheme: light; font-family: Arial, sans-serif; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f6f7f9; color: #1f2937; }
+    main { width: min(420px, calc(100vw - 28px)); }
+    section { background: #fff; border: 1px solid #d9dee7; border-radius: 8px; padding: 22px; }
+    h1 { margin: 0 0 8px; font-size: 26px; }
+    p { margin: 0 0 18px; color: #4b5563; }
+    form { display: grid; gap: 12px; }
+    label { display: block; font-weight: 700; }
+    input { width: 100%; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 6px; padding: 11px; font: inherit; }
+    button { border: 0; border-radius: 6px; padding: 12px 16px; background: #0f766e; color: white; font-weight: 700; cursor: pointer; }
+    .error { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
+    .saved { background: #dcfce7; color: #166534; border: 1px solid #86efac; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
+    .muted-link { color: #0f766e; text-decoration: none; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <main>
+    <section>
+      <h1>${escapeHtml(title)}</h1>
+      <p>${escapeHtml(subtitle)}</p>
+      ${savedMessage ? `<div class="saved">${escapeHtml(savedMessage)}</div>` : ''}
+      ${errorMessage ? `<div class="error">${escapeHtml(errorMessage)}</div>` : ''}
+      <form method="post" action="${escapeAttr(action)}">
+        ${fields}
+        <button type="submit">${escapeHtml(button)}</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>`;
+}
+
 function buildPreview(settings) {
   if (!settings.announcementEnabled || !settings.announcementMessage) return settings.greetingMessage;
   return settings.announcementPosition === 'after'
@@ -158,6 +414,16 @@ function buildPreview(settings) {
 function hasSavedFlag(req) {
   const url = new URL(req.url, 'http://localhost');
   return url.searchParams.get('saved') === '1';
+}
+
+function hasErrorFlag(req) {
+  const url = new URL(req.url, 'http://localhost');
+  return url.searchParams.get('error') === '1';
+}
+
+function getErrorCode(req) {
+  const url = new URL(req.url, 'http://localhost');
+  return url.searchParams.get('error') || '';
 }
 
 function readBody(req) {
@@ -183,6 +449,55 @@ function sendHtml(res, html) {
 function sendText(res, status, text) {
   res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
   res.end(text);
+}
+
+function redirect(res, location) {
+  res.writeHead(303, { location });
+  res.end();
+}
+
+function setSessionCookie(res, sessionId) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const maxAge = Math.floor(SESSION_TTL_MS / 1000);
+  res.setHeader('Set-Cookie', `wa_bot_admin_session=${sessionId}; HttpOnly; Path=/admin; SameSite=Lax; Max-Age=${maxAge}${secure}`);
+}
+
+function clearSessionCookie(res) {
+  res.setHeader('Set-Cookie', 'wa_bot_admin_session=; HttpOnly; Path=/admin; SameSite=Lax; Max-Age=0');
+}
+
+function getCookie(req, name) {
+  const cookies = String(req.headers.cookie || '').split(';');
+  for (const cookie of cookies) {
+    const [rawKey, ...rawValue] = cookie.trim().split('=');
+    if (rawKey === name) return decodeURIComponent(rawValue.join('='));
+  }
+  return '';
+}
+
+function getPathname(req) {
+  return new URL(req.url, 'http://localhost').pathname;
+}
+
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const key = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `scrypt:${salt}:${key}`;
+}
+
+function verifyPasswordHash(password, storedHash) {
+  const [scheme, salt, key] = String(storedHash || '').split(':');
+  if (scheme !== 'scrypt' || !salt || !key) return false;
+
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return safeEqual(derived, key);
+}
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a || ''));
+  const right = Buffer.from(String(b || ''));
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
 }
 
 function escapeHtml(value) {

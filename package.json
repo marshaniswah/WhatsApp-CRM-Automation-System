@@ -1,7 +1,7 @@
 {
-  "name": "ludo-chatbot",
+  "name": "whatsapp-business-assistant",
   "version": "1.0.0",
-  "description": "WhatsApp Chatbot for Ludo Sports Kitchen & Coffee",
+  "description": "Production-grade WhatsApp Business chatbot with multi-flow booking, Google Sheets CRM, admin dashboard, and Docker deployment",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",

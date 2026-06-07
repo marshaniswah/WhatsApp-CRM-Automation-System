@@ -1,48 +1,35 @@
 /**
  * index.js
- * Entry point - inisialisasi Baileys WA connection.
+ * Entry point — initializes Baileys WhatsApp connection, health server, and watchdog.
  */
 
 require('dotenv').config();
+const util = require('util');
 
 if (process.env.SUPPRESS_BAILEYS_SESSION_LOGS !== 'false') {
   installBaileysSessionLogFilter();
 }
 
 function installBaileysSessionLogFilter() {
-  const originalConsole = {
-    log: console.log.bind(console),
-    warn: console.warn.bind(console),
-    error: console.error.bind(console),
-  };
+  const methods = ['log', 'info', 'warn', 'error', 'debug', 'trace'];
+  const originalConsole = Object.fromEntries(
+    methods.map(method => [method, console[method].bind(console)])
+  );
 
-  console.log = (...args) => {
-    if (isBaileysSessionNoise(args)) return;
-    originalConsole.log(...args);
-  };
-
-  console.warn = (...args) => {
-    if (isBaileysSessionNoise(args)) return;
-    originalConsole.warn(...args);
-  };
-
-  console.error = (...args) => {
-    if (isBaileysSessionNoise(args)) return;
-    originalConsole.error(...args);
-  };
+  for (const method of methods) {
+    console[method] = (...args) => {
+      if (isBaileysSessionNoise(args)) return;
+      originalConsole[method](...args);
+    };
+  }
 }
 
 function isBaileysSessionNoise(args) {
-  const text = args
-    .map(arg => {
-      if (typeof arg === 'string') return arg;
-      if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
-      return '';
-    })
-    .join(' ');
+  const text = util.format(...args);
 
   return (
     text.includes('Closing session:') ||
+    text.includes('SessionEntry') ||
     text.includes('Closing open session in favor of incoming prekey bundle') ||
     text.includes('Session error:Error: Bad MAC') ||
     text.includes('Session error: Error: Bad MAC') ||
@@ -95,7 +82,7 @@ async function startBot() {
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();
 
-    console.log(`\nLudo Chatbot starting... (WA version: ${version.join('.')})`);
+    console.log(`\nWhatsApp Bot starting... (WA version: ${version.join('.')})`);
     console.log(`Auth dir: ${AUTH_DIR}\n`);
 
     const sock = makeWASocket({
@@ -106,7 +93,7 @@ async function startBot() {
       },
       logger,
       printQRInTerminal: false,
-      browser: ['Ludo Chatbot', 'Chrome', '1.0.0'],
+      browser: [process.env.APP_NAME || 'WA Chatbot', 'Chrome', '1.0.0'],
       markOnlineOnConnect: true,
       syncFullHistory: false,
     });
@@ -118,9 +105,9 @@ async function startBot() {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        console.log('\nScan QR code berikut dengan WhatsApp di HP:\n');
+        console.log('\nScan the QR code below with WhatsApp on your phone:\n');
         qrcode.generate(qr, { small: true });
-        console.log('\nMenunggu scan...\n');
+        console.log('\nWaiting for scan...\n');
       }
 
       if (connection === 'close') {
@@ -129,12 +116,12 @@ async function startBot() {
         const reason = lastDisconnect?.error?.output?.statusCode;
         const shouldReconnect = reason !== DisconnectReason.loggedOut;
 
-        console.log(`\nKoneksi terputus. Alasan: ${reason || 'unknown'}`);
+        console.log(`\nConnection closed. Reason: ${reason || 'unknown'}`);
 
         if (shouldReconnect) {
           scheduleReconnect();
         } else {
-          console.log(`Bot telah logout. Stop PM2, hapus folder auth (${AUTH_DIR}), lalu restart dan scan QR ulang.\n`);
+          console.log(`Bot logged out. Stop the process, delete the auth folder (${AUTH_DIR}), then restart and re-scan the QR code.\n`);
           process.exit(1);
         }
       }
@@ -142,8 +129,8 @@ async function startBot() {
       if (connection === 'open') {
         connectionState = 'open';
         lastOpenAt = Date.now();
-        console.log('\nLudo Chatbot berhasil terhubung ke WhatsApp!\n');
-        console.log(`Nomor bot: ${process.env.BOT_NUMBER}`);
+        console.log('\nBot connected to WhatsApp!\n');
+        console.log(`Bot number: ${process.env.BOT_NUMBER}`);
         console.log(`Admin: ${process.env.ADMIN_NUMBER}`);
         console.log(`Google Sheet ID: ${process.env.GOOGLE_SHEET_ID}`);
         console.log('\n-------------------------------------------\n');
@@ -184,7 +171,7 @@ async function startBot() {
 function scheduleReconnect() {
   if (reconnectTimer) return;
 
-  console.log(`Mencoba reconnect dalam ${Math.round(RECONNECT_DELAY_MS / 1000)} detik...\n`);
+  console.log(`Reconnecting in ${Math.round(RECONNECT_DELAY_MS / 1000)} seconds...\n`);
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     try {
@@ -235,7 +222,7 @@ function startHealthServer() {
   });
 
   server.listen(HEALTH_PORT, '0.0.0.0', () => {
-    console.log(`Healthcheck aktif di port ${HEALTH_PORT}`);
+    console.log(`Health check server running on port ${HEALTH_PORT}`);
   });
 
   return server;
@@ -249,13 +236,13 @@ function startConnectionWatchdog() {
     const disconnectedFor = Date.now() - lastCloseAt;
     if (disconnectedFor <= HEALTH_MAX_DISCONNECTED_MS) return;
 
-    console.error(`Koneksi WA stale selama ${Math.round(disconnectedFor / 1000)} detik. Restart process agar Docker menghidupkan ulang.`);
+    console.error(`WA connection stale for ${Math.round(disconnectedFor / 1000)} seconds. Exiting so Docker can restart the process.`);
     process.exit(1);
   }, WATCHDOG_INTERVAL_MS);
 }
 
 function shutdown(signal) {
-  console.log(`\n${signal} diterima. Ludo Chatbot dimatikan.\n`);
+  console.log(`\n${signal} received. Bot shutting down.\n`);
   if (reconnectTimer) clearTimeout(reconnectTimer);
   process.exit(0);
 }
@@ -275,6 +262,6 @@ startHealthServer();
 startConnectionWatchdog();
 
 startBot().catch(err => {
-  console.error('Gagal start bot:', err);
+  console.error('Failed to start bot:', err);
   process.exit(1);
 });

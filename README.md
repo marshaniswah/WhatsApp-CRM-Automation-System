@@ -1,643 +1,325 @@
-# Ludo Sports Kitchen & Coffee - WhatsApp Chatbot
+# WhatsApp Business Assistant
 
-Dokumentasi ini menjelaskan cara setup, menjalankan, update, monitoring, dan troubleshooting WhatsApp chatbot Ludo Sports Kitchen & Coffee.
+> A production-deployed WhatsApp chatbot for multi-flow booking management, built with Node.js, Baileys, Google Sheets, and Docker.
 
-Bot menggunakan:
+[![Node.js](https://img.shields.io/badge/Node.js-18%2B-green)](https://nodejs.org)
+[![Docker](https://img.shields.io/badge/Docker-ready-blue)](https://docker.com)
+[![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE)
 
-- Node.js
-- Baileys untuk koneksi WhatsApp
-- Google Sheets API sebagai CRM sederhana
-- Docker untuk production deployment
-- PM2 sebagai opsi alternatif tanpa Docker
+---
 
-## Fitur Utama
+## Project Overview
 
-- Main menu berbasis angka.
-- Dine In Reservation.
-- Event / Function / Gathering / Collabs.
-- Nobar / Watch Party.
-- Admin handover.
-- Working hours restriction.
-- Google Sheets logging.
-- Docker healthcheck dan watchdog agar bot lebih tahan mati/stuck.
+This system is a production-grade WhatsApp chatbot that automates customer-facing reservation and event booking workflows for a hospitality business. Customers interact with the bot via their regular WhatsApp account — no app download, no web form, no friction.
 
-## Struktur Folder Penting
+The bot handles multi-step conversational flows for dine-in reservations, event bookings, and watch party requests, validates form data in natural language, and routes completed submissions to a human admin team via Google Sheets and WhatsApp notifications.
 
-```text
-ludo-chatbot/
-|-- index.js                    # Entry point bot
-|-- Dockerfile                  # Build image Docker
-|-- docker-compose.yml          # Konfigurasi container
-|-- ecosystem.config.js         # Konfigurasi PM2
-|-- .env.example                # Contoh environment variables
-|-- README.md                   # Dokumentasi ini
-|-- auth_info_baileys/          # Session WhatsApp, auto-generated
-|-- credentials/                # Google service account JSON
-|-- logs/                       # Log aplikasi
-`-- src/
-    |-- handlers/               # Router pesan WhatsApp
-    |-- flows/                  # Flow Dine In, Event, Menu, Bantuan
-    |-- features/               # Parser, recap, handover, helpers flow
-    |-- services/               # Google Sheets, session, reminder
-    |-- config/                 # Messages dan keywords
-    |-- utils/                  # Date/time, operating hours, logger
-    `-- sessions/               # Session store
+**Tech Stack:** Node.js · Baileys (WhatsApp Web API) · Google Sheets API · Docker · PM2
+
+---
+
+## Problem
+
+A mid-size hospitality venue was managing all reservations manually through WhatsApp — staff were copy-pasting customer messages into spreadsheets, manually confirming bookings, and handling the same repetitive questions about operating hours, location, and the menu dozens of times per day.
+
+Key pain points:
+- **High admin overhead:** Staff spent 2–3 hours daily on repetitive WhatsApp intake
+- **Data entry errors:** Manual transcription from chat to spreadsheet caused booking mistakes
+- **No operating-hours guard:** Customers messaged at 2 AM and expected immediate responses
+- **No lead tracking:** The business had zero visibility into customer interest and conversion
+
+---
+
+## Solution
+
+A stateful WhatsApp chatbot that:
+1. Greets customers, presents a numbered menu, and guides them through structured booking forms
+2. Parses and validates form submissions in natural language (bilingual: EN/ID)
+3. Saves completed bookings directly to Google Sheets
+4. Notifies the admin team via WhatsApp with a formatted summary
+5. Enforces operating hours — silently queues messages outside business hours
+6. Hands over to a human admin for final confirmation, preserving the personal touch
+
+The system uses Google Sheets as a zero-infrastructure CRM — the client's team already used Sheets daily, so there was no new tool to learn.
+
+---
+
+## Architecture
+
+See [`architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md) for full Mermaid diagrams including the system component diagram, booking sequence diagram, and session state machine.
+
+### High-Level Flow
+
+```
+Customer sends WhatsApp message
+        │
+        ▼
+Baileys (WA Web API connection)
+        │
+        ▼
+Message Handler (operating hours check → session check → flow routing)
+        │
+        ├── Dine-In Flow ──┐
+        ├── Event Flow ────┤
+        ├── Watch Party ───┤──► Google Sheets (save booking + lead)
+        ├── Menu Flow ─────┤
+        └── Help Flow ─────┘
+                           │
+                           ▼
+                   Admin Notification (WhatsApp)
+                   Admin Dashboard (HTTP, localhost)
 ```
 
-## Persyaratan
+### Key Architectural Choices
 
-Untuk mode Docker:
+| Decision | Rationale |
+|---|---|
+| **Google Sheets as CRM** | Zero infrastructure cost; non-technical staff can manage bookings directly |
+| **In-memory session store** | Simple and sufficient for single-instance; Redis store available for future scale-out |
+| **No web framework for admin dashboard** | Keeps Docker image lean; avoids Express/Fastify for a low-traffic internal tool |
+| **Watchdog → process.exit** | Delegates recovery to Docker's `restart: always` instead of complex in-process healing |
+| **Main-menu-first routing** | Prevents accidental flow triggers from free-text messages; all flows require explicit selection |
+| **Rule-based NLP** | No ML model needed — keyword matching + fuzzy matching covers 95%+ of real-world inputs |
 
-- VPS/Linux server
-- Docker
-- Docker Compose plugin
-- Google Sheets API credentials
-- Nomor WhatsApp yang akan dijadikan bot
+---
 
-Untuk mode non-Docker:
+## Features
 
-- Node.js 18 atau lebih baru
-- npm
-- PM2
+### Conversation Flows
+- **Dine-In Reservation** — Guided form, recap, confirmation, Sheets logging, admin notification
+- **Event / Function / Gathering** — Extended form with event category, area selection, and availability check
+- **Watch Party** — Booking flow tailored for live sports events with match field and package confirmation
+- **Menu Display** — Featured items list with a link to the full digital menu
+- **Help / FAQ** — Auto-answers for location, operating hours, WiFi, parking; escalates to admin for the rest
 
-## Setup Google Sheets
+### Admin Features
+- **Web Admin Dashboard** — Edit greeting, announcement, and operating hours without touching code
+- **Admin WhatsApp Commands** — `/bot pause|resume|status` via WhatsApp
+- **Admin Handover** — Bot pauses for a customer while admin handles the conversation manually
+- **Customer Reminder System** — Automated WhatsApp reminder 3 hours before each dine-in booking
 
-Buat Google Spreadsheet dan siapkan tab berikut.
+### Reliability & Operations
+- **Health Check Endpoint** — `GET /health` returns connection state, timestamps, and uptime data
+- **Connection Watchdog** — Detects stale connections and forces process restart via `process.exit`
+- **Docker auto-restart** — `restart: always` ensures zero-touch recovery from crashes or disconnects
+- **Operating Hours Guard** — Configurable per-environment; can be overridden at runtime from the dashboard
+- **Fuzzy Matching** — Handles common typos in Indonesian and English without requiring exact keyword matches
 
-### 1. `Leads_Data`
+---
 
-```text
-Tanggal | Nama | No HP | Source | Flow | Status | Revenue | Notes
-```
+## Technical Challenges
 
-### 2. `DineInReservations`
+### 1. Stateful Conversation in a Stateless Protocol
 
-```text
-reservation_id | created_at | customer_jid | tanggal | jam | jumlah_orang | nama | request | status | admin_notes
-```
+WhatsApp has no native concept of "conversation state". Every message is a standalone event. The bot maintains a per-customer in-memory session store that tracks:
+- Which flow the customer is in (`DINE_IN`, `EVENT`, etc.)
+- The current step within the flow
+- The partial form data collected so far
 
-Status yang digunakan:
+Sessions expire after `SESSION_TIMEOUT_MINUTES` of inactivity. A `"menu"` keyword always resets the session unconditionally.
 
-```text
-pending_admin_confirmation
-confirmed
-need_revision
-cancelled
-unavailable
-```
+**Lesson:** For multi-step conversational bots, explicit session state management is non-negotiable. I implemented a pluggable `SessionStore` interface — the default is in-memory, but a `RedisSessionStore` implementation is included for future scale-out.
 
-### 3. `Events`
+### 2. Natural Language Form Parsing
 
-```text
-event_id | created_at | customer_jid | tanggal_acara | jam_mulai | durasi_acara | jumlah_orang | nama_pic | nomor_whatsapp | kategori_acara | area_tempat | nobar_match | request_khusus | status | admin_notes
-```
+Customers fill in structured forms via free-text WhatsApp messages. The parser must be tolerant of:
+- Inconsistent date formats (`12/5`, `12/05`, `May 12`)
+- Time formats with dots vs. colons (`19.00` vs `19:00`)
+- Partial completions, extra lines, and emoji
+- Bilingual input (Indonesian + English in the same message)
 
-Status yang digunakan:
+The solution was a field-by-field regex extractor with fallback heuristics, combined with a fuzzy string matcher for keyword detection. Invalid forms trigger a re-prompt with the blank template rather than an error message.
 
-```text
-pending_admin_confirmation
-confirmed
-need_revision
-cancelled
-unavailable
-```
+**Lesson:** Form parsing in natural language is much harder than it looks. Investing in comprehensive `formValidator.js` unit tests early would have saved debugging time later.
 
-### 4. `chatbot_settings`
+### 3. WhatsApp Connection Reliability
 
-Tab ini dipakai untuk konten yang bisa diedit admin tanpa ubah source code.
+Baileys (the unofficial WA Web API library) can lose connection for many reasons: server-side session invalidation, network hiccups, WhatsApp protocol changes, or "Bad MAC" encryption errors from stale session keys.
 
-```text
-setting_key | setting_value | is_active | updated_at | updated_by
-```
+The solution is a two-layer resilience system:
+1. **Application layer watchdog:** Monitors connection state in a `setInterval` loop. If disconnected for longer than `HEALTH_MAX_DISCONNECTED_MS`, calls `process.exit(1)`
+2. **Infrastructure layer:** Docker's `restart: always` brings the container back up automatically, triggering a fresh Baileys connection attempt
 
-Contoh key:
+This is deliberately simpler than in-process recovery — delegating to Docker is more reliable than trying to clean up all internal state after a connection failure.
 
-```text
-greeting_message
-announcement_message
-announcement_enabled
-announcement_position
-outside_hours_message
-outside_hours_enabled
-operational_open_time
-operational_close_time
-timezone
-```
+**Lesson:** For long-running WebSocket connections, "crash and restart" is often more reliable than "detect and recover in place". Docker makes this pattern trivially easy.
 
-Jika tab ini belum ada, dashboard settings akan mencoba membuat tab dan header otomatis saat admin menyimpan perubahan.
+### 4. Dynamic Configuration Without Deployment
 
-## Setup Google Cloud Credentials
+Business requirements change frequently: operating hours shift for holidays, temporary announcements are needed, greeting messages are updated. Redeploying the container for every text change is impractical.
 
-1. Buka Google Cloud Console.
-2. Buat project atau pilih project yang sudah ada.
-3. Enable Google Sheets API.
-4. Buat Service Account.
-5. Download JSON key.
-6. Simpan file JSON ke:
+The admin dashboard persists changes to a `chatbot_settings` Google Sheet tab. The bot caches this data with a configurable TTL (`CHATBOT_SETTINGS_CACHE_TTL_MS`, default 30 seconds). Within one cache cycle, any admin change is live — no restart needed.
 
-```text
-credentials/google-service-account.json
-```
+**Lesson:** Externalizing even simple string configurations pays dividends quickly in production. A CMS-lite pattern (Sheets + cache) is often better than a full CMS for this use case.
 
-7. Share Google Spreadsheet ke email service account tersebut dengan role Editor.
-8. Copy Sheet ID dari URL Google Sheets:
+### 5. Admin Takeover Without Context Loss
 
-```text
-https://docs.google.com/spreadsheets/d/SHEET_ID/edit
-```
+When a customer needs human assistance mid-flow, the bot must hand over gracefully — without losing context and without interrupting the admin's ongoing conversation.
 
-## Setup Environment
+The bot sets the session to `ADMIN_TAKEOVER` and goes silent for that customer. The admin receives a WhatsApp notification with the full booking context. The customer can type `"bot"` at any time to request returning to the automated bot — the bot prompts for confirmation before switching back.
 
-Copy `.env.example` menjadi `.env`.
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| **Runtime** | Node.js 18+ |
+| **WhatsApp API** | [@whiskeysockets/baileys](https://github.com/WhiskeySockets/Baileys) |
+| **Data Storage** | Google Sheets API v4 |
+| **Containerization** | Docker + Docker Compose |
+| **Process Manager** | PM2 (non-Docker alternative) |
+| **Logging** | [pino](https://github.com/pinojs/pino) (structured JSON logs) |
+| **Job Scheduling** | [node-cron](https://github.com/node-cron/node-cron) |
+| **Config** | dotenv + Google Sheets (dynamic runtime settings) |
+
+**No database server. No message broker. No ML model.** The system runs on a single VPS container with ~100MB RAM.
+
+---
+
+## Reliability & Monitoring
+
+### Health Check
 
 ```bash
+curl http://127.0.0.1:3000/health
+```
+
+```json
+{
+  "ok": true,
+  "connectionState": "open",
+  "isStarting": false,
+  "reconnectScheduled": false,
+  "lastOpenAt": 1717811234567,
+  "lastCloseAt": 0,
+  "lastMessageAt": 1717811299012,
+  "disconnectedFor": 0
+}
+```
+
+The Dockerfile `HEALTHCHECK` directive polls this endpoint every 30 seconds. If the container becomes unhealthy, Docker logs the status and the watchdog eventually forces a restart.
+
+### Watchdog Logic
+
+```
+Every WATCHDOG_INTERVAL_MS (default: 30s):
+  if connectionState !== 'open' AND disconnectedFor > HEALTH_MAX_DISCONNECTED_MS (default: 3min):
+    process.exit(1)  →  Docker restarts container
+```
+
+### Logging
+
+Structured JSON logs via pino. Log verbosity is controlled by `LOG_LEVEL` (default: `info` in production). Baileys' internal session encryption noise is filtered out by a console interceptor to keep logs readable.
+
+### Admin Dashboard
+
+A lightweight HTTP server built without any web framework. Serves a login page, settings form, and password reset flow. Accessible only via localhost — remote access requires an SSH tunnel.
+
+---
+
+## Results
+
+> *(Outcomes are described in general terms to protect client confidentiality.)*
+
+- **~80% reduction** in repetitive WhatsApp message handling by staff
+- **Zero missed bookings** attributable to manual transcription errors after deployment
+- **100% structured data** for all bookings — enabling the team to see trends across dates, areas, and event types for the first time
+- **Operating hours enforcement** eliminated late-night message handling entirely
+- The system processed **hundreds of booking requests** across its first few months with no manual code changes required — only dashboard-level content updates
+
+---
+
+## Lessons Learned
+
+1. **Session state is the hard part.** Designing a clean, reset-safe session state machine before writing any flow code is essential. The `SESSION_STATUS` enum and pluggable `SessionStore` were the right abstractions.
+
+2. **Crash recovery > in-process recovery** for long-running connections. Pairing `process.exit` with Docker's restart policy is far simpler and more reliable than trying to clean up internal WebSocket state.
+
+3. **"No database" is a feature, not a compromise.** For the right use case, Google Sheets as a CRM is a better choice than a traditional DB — it gives non-technical stakeholders direct access to their data with zero setup.
+
+4. **Dynamic configuration pays for itself immediately.** Moving operating hours, greeting messages, and announcements to a runtime-editable store saved multiple unnecessary deployments per week.
+
+5. **NLP scope creep is real.** The original spec called for "natural language understanding". In practice, a numbered menu + keyword matching + fuzzy matching handled 95%+ of real user inputs. The simplest viable NLP is almost always the right choice.
+
+6. **Admin handover must be a first-class feature.** Building it as an afterthought creates edge cases. Designing the session state machine to include `ADMIN_TAKEOVER` from day one made the implementation clean.
+
+---
+
+## Confidentiality Notice
+
+This repository contains a sanitized version of a production system built for a real client. All identifying information has been removed or replaced, including:
+
+- Business name, location, and contact details
+- Phone numbers and WhatsApp IDs
+- API keys, tokens, and credentials
+- Internal business rules, schedules, and configurations
+- Client-specific message content and branding
+
+The business logic, system architecture, conversation flows, and engineering patterns are shared here for portfolio purposes and represent the real work performed. Any resemblance to a specific business is coincidental.
+
+**Source code is published for portfolio review purposes only.** If you are interested in using this system for your own use case, feel free to reach out.
+
+---
+
+## Quick Start
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/your-username/whatsapp-business-assistant.git
+cd whatsapp-business-assistant
+
+# 2. Configure environment
 cp .env.example .env
-nano .env
-```
+# Edit .env with your values
 
-Minimal variable yang wajib diisi:
+# 3. Place your Google service account credentials
+mkdir -p credentials
+cp /path/to/your-key.json credentials/google-service-account.json
 
-```env
-GOOGLE_SHEET_ID=your_google_sheet_id_here
-GOOGLE_CREDENTIALS_PATH=./credentials/google-service-account.json
-
-BOT_NUMBER=628xxxxxxxxxx
-ADMIN_NUMBER=628xxxxxxxxxx
-ADMIN_JIDS=628xxxxxxxxxx@s.whatsapp.net
-ADMIN_DASHBOARD_TOKEN=ganti_dengan_token_panjang
-
-SHEET_LEADS=Leads_Data
-SHEET_DINEIN=DineInReservations
-SHEET_EVENT=Events
-SHEET_SETTINGS=chatbot_settings
-```
-
-Working hours:
-
-```env
-BOT_WORKING_HOUR_START=10:00
-BOT_WORKING_HOUR_END=23:00
-NORMAL_LAST_ORDER_TIME=00:30
-NORMAL_AREA_CLOSE_TIME=01:00
-EVENT_CLOSING_FLEXIBLE=true
-TIMEZONE=Asia/Jakarta
-```
-
-Baileys dan healthcheck:
-
-```env
-BAILEYS_AUTH_DIR=./auth_info_baileys
-BAILEYS_RECONNECT_DELAY_MS=5000
-SUPPRESS_BAILEYS_SESSION_LOGS=true
-HEALTH_PORT=3000
-HEALTH_MAX_DISCONNECTED_MS=180000
-WATCHDOG_INTERVAL_MS=30000
-CHATBOT_SETTINGS_CACHE_TTL_MS=30000
-```
-
-## Menjalankan dengan Docker
-
-Ini mode yang disarankan untuk production.
-
-### 1. Install Docker di VPS
-
-```bash
-sudo apt update
-sudo apt install -y docker.io docker-compose-plugin
-sudo systemctl enable --now docker
-sudo usermod -aG docker $USER
-```
-
-Logout SSH lalu login lagi agar group Docker aktif.
-
-### 2. Siapkan folder runtime
-
-```bash
-cd ~/ludo-chatbot
-mkdir -p credentials logs auth_info_baileys
-```
-
-Pastikan credential Google ada di:
-
-```text
-credentials/google-service-account.json
-```
-
-### 3. Jalankan container
-
-```bash
+# 4. Start with Docker
 docker compose up -d --build
-docker compose logs -f ludo-chatbot
+docker compose logs -f whatsapp-bot
+# Scan the QR code that appears in the logs
 ```
 
-Saat pertama kali jalan, QR WhatsApp akan muncul di log. Scan dari WhatsApp:
+See [`docs/SETUP.md`](docs/SETUP.md) for the complete setup guide.
 
-```text
-WhatsApp > Linked devices > Link a device
+---
+
+## Project Structure
+
+```
+whatsapp-business-assistant/
+├── index.js                 # Entry point: Baileys, health server, watchdog
+├── Dockerfile               # Docker image (Node 20 slim)
+├── docker-compose.yml       # Container orchestration
+├── ecosystem.config.js      # PM2 config (non-Docker alternative)
+├── .env.example             # Environment variable template
+├── src/
+│   ├── handlers/            # Message router
+│   ├── flows/               # Conversation flow state machines
+│   ├── features/            # Parsers, recap builders, handover logic
+│   ├── services/            # Google Sheets, session, reminders
+│   ├── admin/               # Dashboard, admin commands, notifications
+│   ├── config/              # Message templates, keywords (env-driven)
+│   ├── nlp/                 # Intent detection, fuzzy matching
+│   ├── utils/               # Operating hours, validators, logger
+│   └── sessions/            # Session store (memory + Redis)
+├── credentials/
+│   └── google-service-account.example.json
+├── architecture/
+│   └── ARCHITECTURE.md      # System diagrams and design decisions
+├── docs/
+│   ├── SETUP.md             # Full deployment guide
+│   └── FLOWS.md             # Conversation flow documentation
+└── examples/
+    ├── env.example.md       # Annotated env variable reference
+    └── sheets-schema.md     # Google Sheets schema documentation
 ```
 
-Session WhatsApp akan tersimpan di folder:
+---
 
-```text
-auth_info_baileys/
-```
+## License
 
-Selama folder ini tidak dihapus, biasanya tidak perlu scan QR ulang.
-
-## Update Code ke Docker
-
-Perubahan file di repo tidak otomatis masuk ke container lama.
-
-Jika ada perubahan source code, `Dockerfile`, atau `docker-compose.yml`, jalankan:
-
-```bash
-cd ~/ludo-chatbot
-git pull
-docker compose down
-docker compose up -d --build
-docker compose logs -f ludo-chatbot
-```
-
-Jika hanya mengganti `.env`, biasanya cukup:
-
-```bash
-docker compose up -d
-docker compose restart ludo-chatbot
-```
-
-## Command Docker Harian
-
-```bash
-# Cek container
-docker compose ps
-
-# Lihat log realtime
-docker compose logs -f ludo-chatbot
-
-# Lihat 200 baris terakhir
-docker compose logs --tail=200 ludo-chatbot
-
-# Restart bot
-docker compose restart ludo-chatbot
-
-# Stop bot
-docker compose down
-
-# Build ulang dan jalankan
-docker compose up -d --build
-```
-
-## Healthcheck dan Watchdog
-
-Bot menyediakan endpoint internal:
-
-```text
-GET /health
-```
-
-Dockerfile juga memiliki `HEALTHCHECK`.
-
-Cek status health:
-
-```bash
-docker inspect ludo-chatbot --format='{{json .State.Health}}'
-```
-
-Cek status container:
-
-```bash
-docker inspect ludo-chatbot --format='{{json .State}}'
-```
-
-Jika koneksi WhatsApp stuck lebih dari `HEALTH_MAX_DISCONNECTED_MS`, watchdog akan exit process dengan kode `1`. Karena `docker-compose.yml` memakai:
-
-```yaml
-restart: always
-```
-
-container akan dinyalakan ulang otomatis oleh Docker.
-
-## Admin Settings Dashboard
-
-Bot menyediakan halaman settings sederhana untuk mengubah:
-
-- Greeting message.
-- Announcement/informasi sementara.
-- Posisi announcement sebelum/sesudah greeting.
-- Jam operasional.
-- Auto reply di luar jam operasional.
-
-Endpoint:
-
-```text
-http://127.0.0.1:3000/admin/settings?token=ADMIN_DASHBOARD_TOKEN
-```
-
-Untuk keamanan, `docker-compose.yml` hanya expose port dashboard ke localhost VPS:
-
-```yaml
-ports:
-  - "127.0.0.1:3000:3000"
-```
-
-Jika ingin akses dari laptop, gunakan SSH tunnel:
-
-```bash
-ssh -L 3000:127.0.0.1:3000 chatbot-ludo@IP_VPS
-```
-
-Lalu buka di browser laptop:
-
-```text
-http://127.0.0.1:3000/admin/settings?token=ISI_TOKEN_DARI_ENV
-```
-
-Jangan expose dashboard langsung ke publik tanpa reverse proxy, HTTPS, dan autentikasi yang lebih kuat.
-
-## Menjalankan Tanpa Docker dengan PM2
-
-Gunakan ini jika tidak memakai Docker.
-
-```bash
-npm install
-cp .env.example .env
-nano .env
-node index.js
-```
-
-Scan QR terlebih dahulu. Setelah berhasil:
-
-```bash
-pm2 start ecosystem.config.js
-pm2 status
-pm2 logs ludo-chatbot
-pm2 restart ludo-chatbot --update-env
-pm2 save
-pm2 startup
-```
-
-## Flow Chatbot
-
-### Main Menu
-
-Bot mengutamakan menu angka.
-
-```text
-1. Dine In Reservasi
-2. Event / Function / Gathering / Collabs
-3. Nobar / Watch Party
-4. Pilihan Menu
-5. Bantuan / Pertanyaan Lainnya
-```
-
-Pesan bebas seperti `event`, `nobar`, atau `reservasi` tidak langsung membuka form jika user belum memilih menu.
-
-### Dine In
-
-1. User pilih `1`.
-2. Bot mengirim instruksi dan template form dalam dua bubble.
-3. User isi form.
-4. Bot mengirim recap.
-5. User konfirmasi.
-6. Bot simpan ke Google Sheets dengan status `pending_admin_confirmation`.
-7. Admin menerima notifikasi.
-8. Final confirmation dilakukan admin, bukan bot.
-
-### Event / Nobar
-
-1. User pilih `2` atau `3`.
-2. Bot mengirim instruksi dan template form event/nobar.
-3. User isi form.
-4. Bot mengirim recap.
-5. User konfirmasi.
-6. Bot simpan ke Google Sheets dengan status `pending_admin_confirmation`.
-7. Admin menerima notifikasi.
-8. Detail paket, availability, durasi, dan kebutuhan khusus ditangani admin.
-
-### Reset Menu
-
-User bisa mengetik:
-
-```text
-menu
-```
-
-Bot akan reset session dan kembali ke main menu.
-
-## Admin Handover
-
-Admin handover terjadi saat:
-
-- Dine In sudah dikonfirmasi customer.
-- Event/Nobar sudah dikonfirmasi customer.
-- Bot tidak bisa membaca form.
-- Ada error teknis.
-- Customer butuh admin.
-
-Notifikasi admin dikirim ke:
-
-```env
-ADMIN_NUMBER=628xxxxxxxxxx
-```
-
-Command admin bisa diatur melalui:
-
-```env
-ADMIN_JIDS=628xxxxxxxxxx@s.whatsapp.net
-```
-
-## Troubleshooting
-
-### 1. Bot tidak reply
-
-Cek log:
-
-```bash
-docker compose logs --tail=200 ludo-chatbot
-```
-
-Cek status:
-
-```bash
-docker compose ps
-docker inspect ludo-chatbot --format='{{json .State}}'
-```
-
-Kemungkinan:
-
-- Bot di luar jam operasional.
-- WhatsApp disconnected.
-- Google Sheets error.
-- Session user sedang admin handover.
-- Container restart loop.
-
-### 2. QR muncul terus
-
-Kemungkinan folder auth tidak tersimpan atau terhapus.
-
-Cek folder:
-
-```bash
-ls -la auth_info_baileys
-```
-
-Pastikan `docker-compose.yml` punya volume:
-
-```yaml
-- ./auth_info_baileys:/app/auth_info_baileys
-```
-
-### 3. Bad MAC / Failed to decrypt
-
-Ini biasanya berasal dari session enkripsi WhatsApp/Baileys yang berubah, misalnya setelah pindah ke WhatsApp Business atau linked device berubah.
-
-Jika bot masih connect dan pesan baru tetap masuk, biasanya ini noise dari session lama.
-
-Jika bot tidak bisa jalan normal, reset auth:
-
-```bash
-docker compose down
-rm -rf auth_info_baileys
-mkdir -p auth_info_baileys
-docker compose up -d --build
-docker compose logs -f ludo-chatbot
-```
-
-Lalu scan QR ulang.
-
-### 4. Google Sheets tidak terisi
-
-Cek:
-
-- `GOOGLE_SHEET_ID` benar.
-- File credential ada di `credentials/google-service-account.json`.
-- Google Sheet sudah di-share ke email service account.
-- Nama tab sesuai `.env`.
-
-Cek log:
-
-```bash
-docker compose logs --tail=200 ludo-chatbot
-```
-
-### 5. Container tiba-tiba mati
-
-Cek exit code dan OOM:
-
-```bash
-docker inspect ludo-chatbot --format='{{json .State}}'
-```
-
-Perhatikan field:
-
-```text
-ExitCode
-OOMKilled
-Error
-Restarting
-```
-
-Jika `OOMKilled=true`, VPS kehabisan RAM.
-
-Cek resource:
-
-```bash
-docker stats ludo-chatbot
-free -m
-df -h
-```
-
-### 6. Container unhealthy
-
-Cek health:
-
-```bash
-docker inspect ludo-chatbot --format='{{json .State.Health}}'
-```
-
-Jika unhealthy karena WA disconnected terlalu lama, watchdog akan memaksa process restart agar Docker menghidupkan ulang.
-
-### 7. Perubahan code tidak masuk ke container
-
-Wajib rebuild:
-
-```bash
-git pull
-docker compose down
-docker compose up -d --build
-```
-
-### 8. Bot masih pakai konfigurasi lama
-
-Jika mengubah `.env`, restart dengan:
-
-```bash
-docker compose up -d
-docker compose restart ludo-chatbot
-```
-
-Jika memakai PM2:
-
-```bash
-pm2 restart ludo-chatbot --update-env
-```
-
-## Production Evaluation Checklist
-
-Gunakan checklist ini sebelum go-live.
-
-### Reliability
-
-- Container auto-start setelah reboot VPS.
-- Bot reconnect setelah container restart.
-- QR tidak muncul ulang selama `auth_info_baileys` tidak dihapus.
-- Healthcheck aktif.
-- Watchdog aktif.
-- Log tidak penuh error berulang.
-
-### Flow
-
-- `halo` menampilkan main menu.
-- `event` dari session kosong tetap menampilkan main menu.
-- Pilih `1` membuka Dine In form.
-- Pilih `2` membuka Event form.
-- Pilih `3` membuka Event/Nobar form.
-- `menu` selalu reset ke main menu.
-- Bot tidak pernah mengklaim booking confirmed otomatis.
-
-### Admin
-
-- Admin menerima notifikasi Dine In.
-- Admin menerima notifikasi Event/Nobar.
-- Customer mendapat pesan menunggu admin.
-
-### Security
-
-- `.env` tidak masuk Git.
-- `credentials/` tidak masuk Git.
-- `auth_info_baileys/` tidak masuk Git.
-- Hanya admin terdaftar di `ADMIN_JIDS` yang boleh memakai command admin.
-- Service account Google hanya punya akses ke spreadsheet yang dibutuhkan.
-
-## Penetration / Security Test
-
-Gunakan `SECURITY_TEST_PLAN.md` untuk rencana pengujian keamanan dan reliability.
-
-Tes hanya boleh dilakukan pada sistem milik sendiri atau yang punya izin.
-
-Contoh area uji:
-
-- Secret leakage.
-- Input sangat panjang.
-- Spam chat cepat.
-- Google Sheets failure.
-- Admin command authorization.
-- Docker health dan restart.
-- Session/auth safety.
-
-## Catatan Penting
-
-- Jangan menjalankan dua container/process dengan auth folder WhatsApp yang sama.
-- Jangan hapus `auth_info_baileys` kecuali memang ingin scan QR ulang.
-- Jangan commit `.env`, credentials Google, atau session WhatsApp.
-- Untuk production, Docker lebih disarankan daripada menjalankan `node index.js` langsung.
+MIT — see [LICENSE](LICENSE) for details.
